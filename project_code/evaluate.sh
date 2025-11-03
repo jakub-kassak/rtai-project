@@ -3,7 +3,7 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TEST_CASES_DIR="${PROJECT_ROOT}/test_cases"
-MAIN_MODULE="code.main"
+MAIN_MODULE="project_code.main"
 
 if [[ ! -d "${TEST_CASES_DIR}" ]]; then
 	echo "No test cases directory found at ${TEST_CASES_DIR}"
