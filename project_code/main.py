@@ -1,64 +1,20 @@
 import argparse
-import re
 import sys
 from pathlib import Path
-from typing import List
+import time
 
 import torch
 import torch.nn as nn
 import numpy as np
 
-import gurobipy as gp
-from gurobipy import GRB
 
-from project_code.box import AbstractBox, propagate_sample
-from project_code.verify_en import EncModel
+from project_code.verify_encoder import solve_task1
 
 from .networks import get_network
-from .utils.task_parsing import Task, Task1, Task2, Task3, Task4, parse_testcase
-from .utils.formula_parsing import Abs, And, Cmp, Float, Sub, Var, parse as parse_formula, Formula
+from .utils.task_parsing import Task1, Task2, Task3, Task4, parse_testcase
+from .utils.formula_parsing import parse as parse_formula
 
 DEVICE = "cpu"
-
-reg_x = re.compile(r'x\[(\d+):(\d+)]')
-reg_x_orig = re.compile(r'x_orig\[(\d+):(\d+)]')
-
-eps = 1
-
-
-def h(clause: Formula, x: torch.Tensor, ub: torch.Tensor, lb: torch.Tensor):
-    match clause:
-        case And(left=l, right=r):
-            h(l, x, ub, lb)
-            h(r, x, ub, lb)
-        case Cmp(op=op, left=Abs(inner=Sub(left=Var(name=n1), right=Var(name=n2))), right=Float(value=val)) \
-                if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)) \
-                and op in ['<=', '<']:
-            s1, e1 = map(int, n1.groups())
-            s2, e2 = map(int, n2.groups())
-            assert s1 == s2 and e1 == e2
-            lb[s1:e1] = x[s2:e2] - val
-            ub[s1:e1] = x[s2:e2] + val
-        case Cmp(op="=", left=Var(name=n1), right=Var(name=n2)) \
-                if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)):
-            s1, e1 = map(int, n1.groups())
-            s2, e2 = map(int, n2.groups())
-            assert s1 == s2 and e1 == e2
-            lb[s1:e1] = x[s2:e2] - eps
-            ub[s1:e1] = x[s2:e2] + eps
-        case _:
-            raise NotImplementedError()
-
-
-def construct_input_box(continuous_features: List[int], categorical_features: List[List[int]], first_clause: Formula, input_x: torch.Tensor, n_features: int) -> AbstractBox:
-    bounds = [
-        (-torch.nan, torch.nan) if i in continuous_features else (-0.1, 1.1)
-        for i in range(n_features)
-    ]
-    lb, ub = zip(*bounds)
-    lb, ub = torch.tensor(lb), torch.tensor(ub)
-    h(first_clause, input_x, ub, lb)
-    return AbstractBox(lb, ub)
 
 
 def task1(
@@ -88,33 +44,7 @@ def task1(
     # bounds specified by formula, the encoded representation z' = encoder(x') is
     # (1) within the target bounds [target_lb, target_ub] -> return true
     # (2) not within the target bounds -> not false
-
-    n_features = len(continuous_features) + sum(map(len, categorical_features))
-
-    print(formula)
-    print('x_orig:', input_x)
-    print('n_features:', n_features)
-
-    assert isinstance(parsed_formula, And)
-    first_clause = parsed_formula.left
-    input_box = construct_input_box(
-        continuous_features, categorical_features, first_clause, input_x, n_features)
-    propagate_sample(encoder, input_box)
-    with gp.Env() as env:
-        env.setParam("OutputFlag", 0)  # Silence the solver output
-        with gp.Model("NN MILP encoding", env=env) as model:
-            em = EncModel(model, n_features, continuous_features,
-                          categorical_features, input_box.lb, input_box.ub)
-            em.encode_formula(parsed_formula, input_x.tolist())
-            model.update()
-            print("n_bin", model.NumBinVars)
-            output_vars = em.encode_network(encoder)
-            bounds = em.compute_output_min_box(output_vars)
-            output_lb, output_ub = map(torch.tensor, zip(*bounds))
-            print(bounds)
-    
-    res = ( target_lb >= output_lb ).all() and (target_ub <= output_ub).all()
-    return res
+    return solve_task1(encoder, parsed_formula, continuous_features, categorical_features, input_x, target_lb, target_ub)
 
 
 def task2(
@@ -236,20 +166,27 @@ def main():
 
     if spec.general_info.task_type in ["type1", "type2", "type3"]:
         if spec.general_info.task_type == "type1":
+            start = time.time()
             result = task1(spec)  # type: ignore
+            end = time.time()
+            print(f"Elapsed time: {end - start:.3f} seconds")
         elif spec.general_info.task_type == "type2":
             result = task2(spec)  # type: ignore
         elif spec.general_info.task_type == "type3":
             result = task3(spec)  # type: ignore
 
-        print("verified" if result else "not verified", end=' ')
+        print("verified" if result else "not verified", )
         if reference_verified is not None and reference_verified != result:
             print(
                 f"[warning] analysis result ({result}) differs from reference verified label ({reference_verified})",
                 file=sys.stderr,
             )
-        else: 
-            print(" correct")
+        if spec.general_info.task_type == "type1" and ( end - start ) > spec.general_info.time:
+            print(
+                f"[warning] time {spec.general_info.time}s exceeded (time needed: {end - start:.2f}s",
+                file=sys.stderr,
+            )
+            raise Exception("Time limit exceeded")
     elif spec.general_info.task_type == "type4":
         trained_model = task4(spec)  # type: ignore
         save_path = Path("trained_model.pth")

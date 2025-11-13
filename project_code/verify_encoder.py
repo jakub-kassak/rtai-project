@@ -1,16 +1,53 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 from typing import List, Optional
 import torch
 import torch.nn as nn
 import gurobipy as gp
 from gurobipy import GRB
+from tqdm import tqdm
 
-from project_code.utils.formula_parsing import Abs, Add, And, Cmp, Div, Float, Formula, Mul, Neg, Or, Sub, Var
+from project_code.box import AbstractBox, propagate_sample
+from project_code.utils.formula_parsing import Abs, Add, And, Cmp, Float, Formula, Neg, Or, Sub, Var
 import torch
 
 
 reg_x = re.compile(r'x\[(\d+):(\d+)]')
 reg_x_orig = re.compile(r'x_orig\[(\d+):(\d+)]')
+EPS = 1e-6
+
+
+def construct_input_box(continuous_features: List[int], categorical_features: List[List[int]], first_clause: Formula, input_x: torch.Tensor, n_features: int) -> AbstractBox:
+    def h(clause: Formula, x: torch.Tensor, ub: torch.Tensor, lb: torch.Tensor):
+        match clause:
+            case And(left=l, right=r):
+                h(l, x, ub, lb)
+                h(r, x, ub, lb)
+            case Cmp(op=op, left=Abs(inner=Sub(left=Var(name=n1), right=Var(name=n2))), right=Float(value=val)) \
+                    if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)) \
+                    and op in ['<=', '<']:
+                s1, e1 = map(int, n1.groups())
+                s2, e2 = map(int, n2.groups())
+                assert s1 == s2 and e1 == e2
+                lb[s1:e1] = x[s2:e2] - val
+                ub[s1:e1] = x[s2:e2] + val
+            case Cmp(op="=", left=Var(name=n1), right=Var(name=n2)) \
+                    if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)):
+                s1, e1 = map(int, n1.groups())
+                s2, e2 = map(int, n2.groups())
+                assert s1 == s2 and e1 == e2
+                lb[s1:e1] = x[s2:e2]
+                ub[s1:e1] = x[s2:e2]
+            case _:
+                raise NotImplementedError()
+    bounds = [
+        (-torch.nan, torch.nan) if i in continuous_features else (-0.1, 1.1)
+        for i in range(n_features)
+    ]
+    lb, ub = zip(*bounds)
+    lb, ub = torch.tensor(lb), torch.tensor(ub)
+    h(first_clause, input_x, ub, lb)
+    return AbstractBox(lb, ub)
 
 
 def elementwise_op(l, r, op):
@@ -111,11 +148,15 @@ class EncModel:
                     rhs = [rhs]
                 for l, r in zip(lhs, rhs):
                     if op == "<=":
-                        self.model.addGenConstrIndicator(b, True, l <= r)
+                        self.model.addGenConstrIndicator(b, True, l <= r) # type: ignore
                     elif op == ">=":
-                        self.model.addGenConstrIndicator(b, True, l >= r)
+                        self.model.addGenConstrIndicator(b, True, l >= r) # type: ignore
+                    elif op == "<":
+                        self.model.addGenConstrIndicator(b, True, l <= r - EPS) # type: ignore
+                    elif op == ">":
+                        self.model.addGenConstrIndicator(b, True, l >= r + EPS) # type: ignore
                     elif op in ("=", "=="):
-                        self.model.addGenConstrIndicator(b, True, l == r)
+                        self.model.addGenConstrIndicator(b, True, l == r) # type: ignore
                     else:
                         raise NotImplementedError(
                             f"Unsupported comparison {op}")
@@ -146,16 +187,17 @@ class EncModel:
             case And(left, right):
                 self.encode_formula(left, x_orig)
                 self.encode_formula(right, x_orig)
-            case Cmp(op="<=", left=Abs(inner=Sub(left=Var(name=n1), right=Var(name=n2))), right=Float(val))\
-                    if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)):
+            case Cmp(op=op, left=Abs(inner=Sub(left=Var(name=n1), right=Var(name=n2))), right=Float(val))\
+                    if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)) and op in ["<=", "<"]:
                 start1, end1 = map(int, n1.groups())
                 start2, end2 = map(int, n2.groups())
                 assert start1 == start2 and end1 == end2
+                eps = EPS if op == "<" else 0
                 for i in range(start1, end1):
                     self.model.addLConstr(
-                        (self.vars[i] - x_orig[i]) <= val, str(f))
+                        (self.vars[i] - x_orig[i]) <= val - eps, str(f))
                     self.model.addLConstr(-(self.vars[i] -
-                                          x_orig[i]) <= val, str(f))
+                                          x_orig[i]) <= val - eps, str(f))
 
             case Cmp(op, left, right):
                 lhs = self._eval_aexpr(left, x_orig)
@@ -183,16 +225,6 @@ class EncModel:
             case _:
                 raise NotImplementedError(
                     f"Unsupported formula type: {type(f)}")
-
-    # def encode_1st_clause(self, f: Formula, x_orig: list[float]):
-    #     """Encode the first clause of the formula into Gurobi constraints."""
-    #     self.encode_formula(f, x_orig)
-
-    # def encode_2nd_clause(self, f: Formula):
-    #     pass
-
-    # def encode_input_region(self, f: Formula):
-    #     pass
 
     def propagate_linear(self, k: int, fc: nn.Linear, input_vars: List[gp.Var]) -> List[gp.Var]:
         W = fc.weight.detach().numpy()
@@ -235,36 +267,80 @@ class EncModel:
         return new_vars
 
     def propagate_relu6(self, k: int, relu6: nn.ReLU6, input_vars: List[gp.Var]) -> List[gp.Var]:
+        """
+        Propagates ReLU6 constraints using the decomposition:
+        ReLU6(x) = ReLU(x) - ReLU(x - 6)
+        """
         new_vars = []
         lb: torch.Tensor = relu6.input_lb
         ub: torch.Tensor = relu6.input_ub
-        for i, inp in enumerate(input_vars):
-            # ReLU6 output in [0, 6]
-            out_i = self.model.addVar(
-                lb=0.0, ub=relu6.ub[i].item(), name=f'rel6_{k}_{i}')
-            a = self.model.addVar(
-                vtype=GRB.BINARY, name=f'rel6_bin1_{k}_{i}')  # active if x > 0
-            b = self.model.addVar(
-                vtype=GRB.BINARY, name=f'rel6_bin2_{k}_{i}')  # active if x < 6
-            # ensure only one saturation region
-            self.model.addConstr(a + b >= 1, f'rel6_{k}_{i}__exclusive')
 
-            # when x <= 0  -> out = 0
-            self.model.addConstr(out_i >= 0.0)
-            self.model.addConstr(
-                out_i <= inp - lb[i].item() * (1 - a), f'rel6_{k}_{i}__0')
-            self.model.addConstr(out_i >= inp, f'rel6_{k}_{i}__1')
+        for i, x in enumerate(input_vars):
+            l = lb[i].item()
+            u = ub[i].item()
 
-            # when x >= 6 -> out = 6
-            self.model.addConstr(out_i <= 6.0)
-            self.model.addConstr(out_i <= 6.0 * b + (1 - b) *
-                                 (inp - 6.0), f'rel6_{k}_{i}__2')
-            self.model.addConstr(out_i >= 6.0 * (1 - b), f'rel6_{k}_{i}__3')
+            # 1. Define the final output variable y = ReLU6(x)
+            # Its bounds are [min(max(0, l), 6), min(max(0, u), 6)]
+            y_lb = min(max(0.0, l), 6.0)
+            y_ub = min(max(0.0, u), 6.0)
+            y = self.model.addVar(vtype=GRB.CONTINUOUS,
+                                  lb=y_lb, ub=y_ub, name=f'rel6_{k}_{i}')
+            new_vars.append(y)
 
-            new_vars.append(out_i)
-            self.model.update()
-            print("n_bin", self.model.NumBinVars)
-            continue
+            # 2. Define intermediate variable y1 = ReLU(x)
+            # Input to this ReLU is x with bounds [l, u]
+            y1_lb = max(0.0, l)
+            y1_ub = max(0.0, u)
+            y1 = self.model.addVar(vtype=GRB.CONTINUOUS,
+                                   lb=y1_lb, ub=y1_ub, name=f'rel6_{k}_{i}_y1')
+
+            if u <= 0:
+                # Stable case: x <= 0, so ReLU(x) = 0
+                self.model.addConstr(y1 == 0.0, f'rel6_{k}_{i}__y1_stable_neg')
+            elif l >= 0:
+                # Stable case: x >= 0, so ReLU(x) = x
+                self.model.addConstr(y1 == x, f'rel6_{k}_{i}__y1_stable_pos')
+            else:
+                # Unstable case: l < 0 < u. Use the standard ReLU MILP formulation.
+                a1 = self.model.addVar(
+                    vtype=GRB.BINARY, name=f'rel6_bin1_{k}_{i}')
+                # y1 >= 0 (from lb)
+                self.model.addConstr(y1 >= x, f'rel6_{k}_{i}__y1_1')
+                self.model.addConstr(y1 <= u * a1, f'rel6_{k}_{i}__y1_2')
+                self.model.addConstr(
+                    y1 <= x - l * (1 - a1), f'rel6_{k}_{i}__y1_3')
+
+            # 3. Define intermediate variable y2 = ReLU(x - 6)
+            # Input to this ReLU is x' = (x - 6) with bounds [l-6, u-6]
+            l_prime = l - 6.0
+            u_prime = u - 6.0
+
+            y2_lb = max(0.0, l_prime)
+            y2_ub = max(0.0, u_prime)
+            y2 = self.model.addVar(vtype=GRB.CONTINUOUS,
+                                   lb=y2_lb, ub=y2_ub, name=f'rel6_{k}_{i}_y2')
+
+            if u_prime <= 0:  # (i.e., u <= 6)
+                # Stable case: (x - 6) <= 0, so ReLU(x - 6) = 0
+                self.model.addConstr(y2 == 0.0, f'rel6_{k}_{i}__y2_stable_neg')
+            elif l_prime >= 0:  # (i.e., l >= 6)
+                # Stable case: (x - 6) >= 0, so ReLU(x - 6) = x - 6
+                self.model.addConstr(
+                    y2 == x - 6.0, f'rel6_{k}_{i}__y2_stable_pos')
+            else:
+                # Unstable case: l < 6 < u. Use the standard ReLU MILP formulation.
+                a2 = self.model.addVar(
+                    vtype=GRB.BINARY, name=f'rel6_bin2_{k}_{i}')
+                x_minus_6 = x - 6.0
+                # y2 >= 0 (from lb)
+                self.model.addConstr(y2 >= x_minus_6, f'rel6_{k}_{i}__y2_1')
+                self.model.addConstr(y2 <= u_prime * a2, f'rel6_{k}_{i}__y2_2')
+                self.model.addConstr(y2 <= x_minus_6 - l_prime *
+                                     (1 - a2), f'rel6_{k}_{i}__y2_3')
+
+            # 4. Link the components: y = y1 - y2
+            self.model.addConstr(y == y1 - y2, f'rel6_{k}_{i}__output')
+
         return new_vars
 
     def encode_network(self, net: nn.Sequential):
@@ -279,25 +355,110 @@ class EncModel:
                     input_vars = self.propagate_relu6(k, layer, input_vars)
         return input_vars
 
-    def compute_output_min_box(self, output_vars: list[gp.Var]):
+    def compute_output_min_box2(self, output_vars: list[gp.Var]):
         bounds = []
-        for var in output_vars:
-            # minimize
-            self.model.write('my_model.lp')
+        for var in tqdm(output_vars, desc="Computing output bounds"):
+            # start_time = time.time()
+
+            # ---- Minimize ----
             self.model.setObjective(var, GRB.MINIMIZE)
-            self.model.update()
             self.model.optimize()
-            self.model.write('my_model.lp')
-            lb = var.X if self.model.status == GRB.OPTIMAL else None
-            if self.model.status == GRB.INFEASIBLE:
+            if self.model.status == GRB.OPTIMAL:
+                lb = var.X
+            elif self.model.status == GRB.INFEASIBLE:
+                print(f"[WARN] Infeasible (min) for {var.VarName}")
                 self.model.computeIIS()
-                self.model.write("model.ilp")
-                self.model.write("model.mps")
-                print("Model is infeasible. Computing IIS...")
-            # maximize
+                self.model.write(f"{var.VarName}_infeasible.ilp")
+                lb = None
+            else:
+                lb = None
+
+            # ---- Warm start for next solve ----
+            for v in self.model.getVars():
+                if v.X is not None:
+                    v.start = v.X # type: ignore
+
+            # ---- Maximize ----
             self.model.setObjective(var, GRB.MAXIMIZE)
             self.model.optimize()
-            ub = var.X if self.model.status == GRB.OPTIMAL else None
+            if self.model.status == GRB.OPTIMAL:
+                ub = var.X
+            elif self.model.status == GRB.INFEASIBLE:
+                print(f"[WARN] Infeasible (max) for {var.VarName}")
+                self.model.computeIIS()
+                self.model.write(f"{var.VarName}_infeasible.ilp")
+                ub = None
+            else:
+                ub = None
 
+            # elapsed = time.time() - start_time
             bounds.append((lb, ub))
+            # print(f"[{var.VarName}] Done in {elapsed:.3f}s  →  [{lb}, {ub}]")
+
         return bounds
+
+    def compute_output_min_box(self, output_vars: list[gp.Var], max_workers: int = 8):
+        """
+        Computes (min, max) bounds for each output variable in parallel using Gurobi.
+        Each thread uses a clone of the base model.
+        """
+
+        def optimize_bound(base_model: gp.Model, var_name: str):
+            """Optimize min and max for a single variable."""
+            # Make a copy of the model for thread safety
+            m = base_model.copy()
+            v = m.getVarByName(var_name)
+            assert v is not None
+
+            # minimize
+            m.setObjective(v, GRB.MINIMIZE)
+            m.optimize()
+            lb = v.X if m.status == GRB.OPTIMAL else None
+
+            # maximize
+            m.setObjective(v, GRB.MAXIMIZE)
+            m.optimize()
+            ub = v.X if m.status == GRB.OPTIMAL else None
+
+            return (var_name, lb, ub)
+
+        # Prepare base model — no changes during threads
+        self.model.update()
+
+        var_names = [v.VarName for v in output_vars]
+        bounds = {}
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(optimize_bound, self.model, name)
+                       for name in var_names]
+            for f in as_completed(futures):
+                name, lb, ub = f.result()
+                bounds[name] = (lb, ub)
+
+        # Return results in same order
+        return [bounds[name] for name in var_names]
+
+
+def solve_task1(encoder, parsed_formula, continuous_features, categorical_features, input_x, target_lb, target_ub):
+    assert isinstance(parsed_formula, And)
+    n_features = len(continuous_features) + sum(map(len, categorical_features))
+    first_clause = parsed_formula.left
+    input_box = construct_input_box(
+        continuous_features, categorical_features, first_clause, input_x, n_features)
+    propagate_sample(encoder, input_box)
+    with gp.Env() as env:
+        env.setParam("OutputFlag", 0)  # Silence the solver output
+        env.setParam("Threads", 0)
+        with gp.Model("NN MILP encoding", env=env) as model:
+            em = EncModel(model, n_features, continuous_features,
+                          categorical_features, input_box.lb, input_box.ub)
+            em.encode_formula(parsed_formula, input_x.tolist())
+            output_vars = em.encode_network(encoder)
+            model.update()
+            print("n_bin", model.NumBinVars)
+            bounds = em.compute_output_min_box(output_vars)
+            output_lb, output_ub = map(torch.tensor, zip(*bounds))
+
+    res = (target_lb >= output_lb).all().item() and (
+        target_ub <= output_ub).all().item()
+    return res
