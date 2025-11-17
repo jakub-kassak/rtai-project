@@ -61,8 +61,150 @@ def task2(
         weight_path=spec.network.weight_path,
         device=DEVICE,
     )
+    center_prediction = classifier(center.unsqueeze(0))
+    label_count = center_prediction.numel()
+    print(label_count)
     center_label = torch.argmax(classifier(center.unsqueeze(0)), dim=1).item()
 
+    layer_count = len(classifier)
+    
+    ll = [ None ] * (layer_count + 1)
+    uu = [ None ] * (layer_count + 1)
+    ll[0] = latent_lb
+    uu[0] = latent_ub
+
+    A_lb = [ None ] * (layer_count + 1)
+    v_lb = [ None ] * (layer_count + 1)
+    A_ub = [ None ] * (layer_count + 1)
+    v_ub = [ None ] * (layer_count + 1)
+
+    alpha = 1.0
+
+    # these represent the bounds
+    # v_lb <= A_lb*x and A_ub*x <= v_ub
+    #A_lb = torch.eye(in_dim)
+    #v_lb = ll.clone()
+    #A_ub = torch.eye(in_dim)
+    #v_ub = uu.clone()
+    # the diagonal elements of A_lb and A_ub should always be all 1
+
+    #print(len(classifier))
+
+    for layer_i, layer in enumerate(classifier):
+        if isinstance(layer, nn.Flatten):
+            var_count = ll[layer_i].shape[0]
+            A_lb[layer_i + 1] = torch.eye(var_count)
+            v_lb[layer_i + 1] = torch.zeros((var_count,))
+            A_ub[layer_i + 1] = torch.eye(var_count)
+            v_ub[layer_i + 1] = torch.zeros((var_count,))
+        elif isinstance(layer, nn.Linear):
+            print(layer)
+            print(layer.weight.shape)
+            A_lb[layer_i + 1] = A_ub[layer_i + 1] = layer.weight
+            v_lb[layer_i + 1] = v_ub[layer_i + 1] = layer.bias
+            U = layer.weight
+            uc = layer.bias
+            L = layer.weight
+            lc = layer.bias
+            for i in range(layer_i, 1, -1):
+                U_pos = U.clamp_min(0.0)
+                U_neg = U.clamp_max(0.0)
+                uc = uc + U_pos @ v_ub[i] + U_neg @ v_lb[i]
+                U = U_pos @ A_ub[i] + U_neg @ A_lb[i]
+                L_pos = L.clamp_min(0.0)
+                L_neg = L.clamp_max(0.0)
+                lc = lc + L_pos @ v_lb[i] + L_neg @ v_ub[i]
+                L = L_pos @ A_lb[i] + L_neg @ A_ub[i]
+            uu[layer_i + 1] = uc + U.clamp_min(0.0) @ uu[0] + U.clamp_max(0.0) @ ll[0]
+            ll[layer_i + 1] = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
+        elif isinstance(layer, nn.ReLU):
+            var_count = ll[layer_i].shape[0]
+            """
+            A_lb[layer_i + 1] = torch.zeros((var_count, var_count))
+            v_lb[layer_i + 1] = torch.zeros((var_count,))
+            A_ub[layer_i + 1] = torch.zeros((var_count, var_count))
+            v_ub[layer_i + 1] = torch.zeros((var_count,))
+            """
+            next_A_lb = torch.zeros((var_count, var_count))
+            next_v_lb = torch.zeros((var_count,))
+            next_A_ub = torch.zeros((var_count, var_count))
+            next_v_ub = torch.zeros((var_count,))
+
+            uu[layer_i + 1] = torch.relu(uu[layer_i])
+            ll[layer_i + 1] = torch.relu(ll[layer_i])
+            for i in range(var_count):
+                l = ll[layer_i][i]
+                u = uu[layer_i][i]
+                if l >= 0.0:
+                    next_A_lb[i,:] = 0.0
+                    next_A_lb[i,i] = 1.0
+                    next_v_lb[i] = 0.0
+                    next_A_ub[i,:] = 0.0
+                    next_A_ub[i,i] = 1.0
+                    next_v_ub[i] = 0.0
+                elif u <= 0.0:
+                    next_A_lb[i,:] = 0.0
+                    next_A_lb[i,i] = 0.0
+                    next_v_lb[i] = 0.0
+                    next_A_ub[i,:] = 0.0
+                    next_A_ub[i,i] = 0.0
+                    next_v_ub[i] = 0.0
+                else:
+                    next_A_lb[i,:] = 0.0
+                    next_A_lb[i,i] = alpha
+                    next_v_lb[i] = 0.0
+                    next_A_ub[i,:] = 0.0
+                    lam = u / (u - l)
+                    next_A_ub[i,i] = lam
+                    next_v_ub[i] = -lam * l
+            A_lb[layer_i + 1] = next_A_lb
+            v_lb[layer_i + 1] = next_v_lb
+            A_ub[layer_i + 1] = next_A_ub
+            v_ub[layer_i + 1] = next_v_ub
+        elif isinstance(layer, nn.ReLU6):
+            print("TODO")
+            assert False
+            pass
+        else:
+            print("unrecognized layer", layer)
+            assert False
+
+    hard_loss = 0.0
+    soft_loss = 0.0
+
+    for alt_label in range(label_count):
+        if alt_label == center_label:
+            continue
+        # we are interested in showing last_layer[center_label] >= last_layer[alt_label]
+        # we want a lower bound on last_layer[center_label] - last_layer[alt_label]
+        L = torch.zeros((1, label_count))
+        L[0, center_label] = 1.0
+        L[0, alt_label] = -1.0
+        lc = torch.tensor(0.0)
+        for i in range(layer_count, 1, -1):
+            L_pos = L.clamp_min(0.0)
+            L_neg = L.clamp_max(0.0)
+            lc = lc + L_pos @ v_lb[i] + L_neg @ v_ub[i]
+            L = L_pos @ A_lb[i] + L_neg @ A_ub[i]
+        lower_bound = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
+        print(lower_bound)
+        """
+            U = layer.weight
+            uc = layer.bias
+            L = layer.weight
+            lc = layer.bias
+            for i in range(layer_i, 1, -1):
+                U_pos = U.clamp_min(0.0)
+                U_neg = U.clamp_max(0.0)
+                uc = uc + U_pos @ v_ub[i] + U_neg @ v_lb[i]
+                U = U_pos @ A_ub[i] + U_neg @ A_lb[i]
+                L_pos = L.clamp_min(0.0)
+                L_neg = L.clamp_max(0.0)
+                lc = lc + L_pos @ v_lb[i] + L_neg @ v_ub[i]
+                L = L_pos @ A_lb[i] + L_neg @ A_ub[i]
+            uu[layer_i + 1] = uc + U.clamp_min(0.0) @ uu[0] + U.clamp_max(0.0) @ ll[0]
+            ll[layer_i + 1] = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
+        """
 
 
     # Placeholder: real verification logic goes here.
