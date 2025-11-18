@@ -78,19 +78,38 @@ def task2(
     A_ub = [ None ] * (layer_count + 1)
     v_ub = [ None ] * (layer_count + 1)
 
-    for layer in classifier:
-        if isinstance(layer, nn.ReLU6):
-            print("ReLU6 not yet supported!")
+    layer_dims = [ None ] * layer_count
+    last_out_dim = in_dim
+    for layer_i, layer in enumerate(classifier):
+        if isinstance(layer, nn.Linear):
+            assert last_out_dim == layer.in_features
+            new_out_dim = layer.out_features
+        elif isinstance(layer, nn.ReLU) or isinstance(layer, nn.ReLU6) or isinstance(layer, nn.Flatten):
+            new_out_dim = last_out_dim
+        else:
+            print("unrecognized layer", layer)
+            assert False
+        layer_dims[layer_i] = (last_out_dim, new_out_dim)
+        last_out_dim = new_out_dim
+
+    def bound_parameters(layer, dims):
+        if isinstance(layer, nn.Linear) or isinstance(layer, nn.Flatten):
+            return []
+        elif isinstance(layer, nn.ReLU):
+            return [ nn.Parameter(torch.zeros((dims[0],))) ]
+        elif isinstance(layer, nn.ReLU6):
+            return [ nn.Parameter(torch.zeros((dims[0],))), nn.Parameter(torch.zeros((dims[0],))) ]
+        else:
+            print("unrecognized layer", layer)
             assert False
 
-    alphas = [ nn.Parameter(torch.zeros(([layer.out_features for layer in classifier[:layer_i] if isinstance(layer, nn.Linear)][-1], ))) if isinstance(layer, nn.ReLU) else None for layer_i, layer in enumerate(classifier) ]
+    alphas = [ bound_parameters(layer, dims) for layer, dims in zip(classifier, layer_dims) ]
 
-    optimizer = torch.optim.Adam([ alph for alph in alphas if not alph is None ], lr=1e-1)
+    optimizer = torch.optim.Adam(sum(alphas, []), lr=1e-1)
 
     for iteration in range(100):
         print(alphas)
         optimizer.zero_grad()
-        #alpha = 1.0
     
         # these represent the bounds
         # v_lb <= A_lb*x and A_ub*x <= v_ub
@@ -100,8 +119,6 @@ def task2(
         #v_ub = uu.clone()
         # the diagonal elements of A_lb and A_ub should always be all 1
     
-        #print(len(classifier))
-    
         for layer_i, layer in enumerate(classifier):
             if isinstance(layer, nn.Flatten):
                 var_count = ll[layer_i].shape[0]
@@ -110,9 +127,6 @@ def task2(
                 A_ub[layer_i + 1] = torch.eye(var_count)
                 v_ub[layer_i + 1] = torch.zeros((var_count,))
             elif isinstance(layer, nn.Linear):
-                #print(layer)
-                #print(layer.weight.detach())
-                #print(layer.weight.shape)
                 W = layer.weight.detach()
                 b = layer.bias.detach()
                 A_lb[layer_i + 1] = A_ub[layer_i + 1] = W
@@ -134,7 +148,7 @@ def task2(
                 ll[layer_i + 1] = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
             elif isinstance(layer, nn.ReLU):
                 var_count = ll[layer_i].shape[0]
-                assert var_count == alphas[layer_i].shape[0]
+                assert var_count == alphas[layer_i][0].shape[0]
                 next_A_lb_diag = torch.zeros((var_count,))
                 next_v_lb = torch.zeros((var_count,))
                 next_A_ub_diag = torch.zeros((var_count,))
@@ -156,7 +170,7 @@ def task2(
                         next_A_ub_diag[i] = 0.0
                         next_v_ub[i] = 0.0
                     else:
-                        next_A_lb_diag[i] = alphas[layer_i][i].clamp(0.0, 1.0)
+                        next_A_lb_diag[i] = alphas[layer_i][0][i].clamp(0.0, 1.0)
                         next_v_lb[i] = 0.0
                         lam = u / (u - l)
                         next_A_ub_diag[i] = lam
@@ -166,9 +180,59 @@ def task2(
                 A_ub[layer_i + 1] = torch.diag(next_A_ub_diag)
                 v_ub[layer_i + 1] = next_v_ub
             elif isinstance(layer, nn.ReLU6):
-                print("TODO")
-                assert False
-                pass
+                var_count = ll[layer_i].shape[0]
+                assert var_count == alphas[layer_i][0].shape[0]
+                next_A_lb_diag = torch.zeros((var_count,))
+                next_v_lb = torch.zeros((var_count,))
+                next_A_ub_diag = torch.zeros((var_count,))
+                next_v_ub = torch.zeros((var_count,))
+    
+                uu[layer_i + 1] = torch.relu(uu[layer_i])
+                ll[layer_i + 1] = torch.relu(ll[layer_i])
+                for i in range(var_count):
+                    l = ll[layer_i][i]
+                    u = uu[layer_i][i]
+                    if l >= 6.0:
+                        next_A_lb_diag[i] = 0.0
+                        next_v_lb[i] = 6.0
+                        next_A_ub_diag[i] = 0.0
+                        next_v_ub[i] = 6.0
+                    elif u <= 0.0:
+                        next_A_lb_diag[i] = 0.0
+                        next_v_lb[i] = 0.0
+                        next_A_ub_diag[i] = 0.0
+                        next_v_ub[i] = 0.0
+                    elif 0.0 <= l and u <= 6.0:
+                        next_A_lb_diag[i] = 1.0
+                        next_v_lb[i] = 0.0
+                        next_A_ub_diag[i] = 1.0
+                        next_v_ub[i] = 0.0
+                    elif u <= 6.0:
+                        next_A_lb_diag[i] = alphas[layer_i][0][i].clamp(0.0, 1.0)
+                        next_v_lb[i] = 0.0
+                        lam = u / (u - l)
+                        next_A_ub_diag[i] = lam
+                        next_v_ub[i] = -lam * l
+                    elif l >= 0.0:
+                        lam = (6.0 - l) / (u - l)
+                        next_A_lb_diag[i] = lam
+                        next_v_lb[i] = l - lam * l
+
+                        alpha = alpha[layer_i][1][i].clamp(0.0, 1.0)
+                        next_A_ub_diag[i] = alpha
+                        next_v_ub[i] = 6.0 - alpha * 6.0
+                    else:
+                        alpha = alphas[layer_i][0][i].clamp(0.0, float(6.0 / u))
+                        next_A_lb_diag[i] = alpha
+                        next_v_lb[i] = 0.0
+
+                        alpha = alphas[layer_i][1][i].clamp(0.0, float(6.0 / (6.0 - l)))
+                        next_A_ub_diag[i] = alpha
+                        next_v_ub[i] = -alpha * l
+                A_lb[layer_i + 1] = torch.diag(next_A_lb_diag)
+                v_lb[layer_i + 1] = next_v_lb
+                A_ub[layer_i + 1] = torch.diag(next_A_ub_diag)
+                v_ub[layer_i + 1] = next_v_ub
             else:
                 print("unrecognized layer", layer)
                 assert False
