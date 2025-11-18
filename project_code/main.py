@@ -135,15 +135,9 @@ def task2(
             elif isinstance(layer, nn.ReLU):
                 var_count = ll[layer_i].shape[0]
                 assert var_count == alphas[layer_i].shape[0]
-                """
-                A_lb[layer_i + 1] = torch.zeros((var_count, var_count))
-                v_lb[layer_i + 1] = torch.zeros((var_count,))
-                A_ub[layer_i + 1] = torch.zeros((var_count, var_count))
-                v_ub[layer_i + 1] = torch.zeros((var_count,))
-                """
-                next_A_lb = torch.zeros((var_count, var_count))
+                next_A_lb_diag = torch.zeros((var_count,))
                 next_v_lb = torch.zeros((var_count,))
-                next_A_ub = torch.zeros((var_count, var_count))
+                next_A_ub_diag = torch.zeros((var_count,))
                 next_v_ub = torch.zeros((var_count,))
     
                 uu[layer_i + 1] = torch.relu(uu[layer_i])
@@ -152,30 +146,24 @@ def task2(
                     l = ll[layer_i][i]
                     u = uu[layer_i][i]
                     if l >= 0.0:
-                        next_A_lb[i,:] = 0.0
-                        next_A_lb[i,i] = 1.0
+                        next_A_lb_diag[i] = 1.0
                         next_v_lb[i] = 0.0
-                        next_A_ub[i,:] = 0.0
-                        next_A_ub[i,i] = 1.0
+                        next_A_ub_diag[i] = 1.0
                         next_v_ub[i] = 0.0
                     elif u <= 0.0:
-                        next_A_lb[i,:] = 0.0
-                        next_A_lb[i,i] = 0.0
+                        next_A_lb_diag[i] = 0.0
                         next_v_lb[i] = 0.0
-                        next_A_ub[i,:] = 0.0
-                        next_A_ub[i,i] = 0.0
+                        next_A_ub_diag[i] = 0.0
                         next_v_ub[i] = 0.0
                     else:
-                        next_A_lb[i,:] = 0.0
-                        next_A_lb[i,i] = alphas[layer_i][i].clamp(0.0, 1.0)
+                        next_A_lb_diag[i] = alphas[layer_i][i].clamp(0.0, 1.0)
                         next_v_lb[i] = 0.0
-                        next_A_ub[i,:] = 0.0
                         lam = u / (u - l)
-                        next_A_ub[i,i] = lam
+                        next_A_ub_diag[i] = lam
                         next_v_ub[i] = -lam * l
-                A_lb[layer_i + 1] = next_A_lb
+                A_lb[layer_i + 1] = torch.diag(next_A_lb_diag)
                 v_lb[layer_i + 1] = next_v_lb
-                A_ub[layer_i + 1] = next_A_ub
+                A_ub[layer_i + 1] = torch.diag(next_A_ub_diag)
                 v_ub[layer_i + 1] = next_v_ub
             elif isinstance(layer, nn.ReLU6):
                 print("TODO")
