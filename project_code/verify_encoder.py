@@ -439,7 +439,7 @@ class EncModel:
         return [bounds[name] for name in var_names]
 
 
-def solve_task1(encoder, parsed_formula, continuous_features, categorical_features, input_x, target_lb, target_ub):
+def compute_min_output_box(encoder, parsed_formula, continuous_features, categorical_features, input_x):
     assert isinstance(parsed_formula, And)
     n_features = len(continuous_features) + sum(map(len, categorical_features))
     first_clause = parsed_formula.left
@@ -458,7 +458,10 @@ def solve_task1(encoder, parsed_formula, continuous_features, categorical_featur
             print("n_bin", model.NumBinVars)
             bounds = em.compute_output_min_box(output_vars)
             output_lb, output_ub = map(torch.tensor, zip(*bounds))
+            return output_lb, output_ub
 
+def solve_task1(encoder, parsed_formula, continuous_features, categorical_features, input_x, target_lb, target_ub):
+    output_lb, output_ub = compute_min_output_box(encoder, parsed_formula, continuous_features, categorical_features, input_x)
     res = (target_lb >= output_lb).all().item() and (
         target_ub <= output_ub).all().item()
     return res
