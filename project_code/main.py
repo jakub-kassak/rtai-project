@@ -8,7 +8,7 @@ import torch.nn as nn
 import numpy as np
 
 
-from project_code.verify_encoder import solve_task1
+from project_code.verify_encoder import compute_min_output_box, solve_task1
 
 from .networks import get_network
 from .utils.task_parsing import Task1, Task2, Task3, Task4, parse_testcase
@@ -71,7 +71,9 @@ def task2(
     # defined by latent_lb and latent_ub, the classifier predicts a consistent label (i.e. the label of the center point)
     # (1) We can VERIFY that it will always return a consistent label -> return true
     # (2) We cannot verify that a consistent label will be returned -> return false
+    return solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_label)
 
+def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_label):
     layer_count = len(classifier)
     
     ll = [ None ] * (layer_count + 1)
@@ -332,7 +334,15 @@ def task3(
     # (1) We can VERIFY that it will always return a consistent label -> return true
     # (2) We cannot verify that a consistent label will be returned -> return false
 
-    return False
+    latent_lb, latent_ub = compute_min_output_box(encoder, parsed_formula, continuous_features, categorical_features, input_x)
+    assert (latent_lb <= latent_ub).all()
+
+    center = (latent_lb + latent_ub) / 2
+    center_prediction = classifier(center.unsqueeze(0))
+    label_count = center_prediction.numel()
+    center_label = torch.argmax(classifier(center.unsqueeze(0)), dim=1).item()
+
+    return solve_task2(classifier, latent_lb, latent_ub, 50, label_count, center_label)
 
 
 def task4(
