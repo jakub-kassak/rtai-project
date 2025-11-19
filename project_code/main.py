@@ -63,8 +63,14 @@ def task2(
     )
     center_prediction = classifier(center.unsqueeze(0))
     label_count = center_prediction.numel()
-    print(label_count)
     center_label = torch.argmax(classifier(center.unsqueeze(0)), dim=1).item()
+
+    # Placeholder: real verification logic goes here.
+
+    # In particular your task is to check whether for any latent representation z' within the box
+    # defined by latent_lb and latent_ub, the classifier predicts a consistent label (i.e. the label of the center point)
+    # (1) We can VERIFY that it will always return a consistent label -> return true
+    # (2) We cannot verify that a consistent label will be returned -> return false
 
     layer_count = len(classifier)
     
@@ -73,42 +79,40 @@ def task2(
     ll[0] = latent_lb
     uu[0] = latent_ub
 
+    nn_widths = [ None ] * (layer_count + 1)
+    nn_widths[0] = in_dim
+    for layer_i, layer in enumerate(classifier):
+        if isinstance(layer, nn.Linear):
+            assert nn_widths[layer_i] == layer.in_features
+            nn_widths[layer_i + 1] = layer.out_features
+            new_out_dim = layer.out_features
+        elif isinstance(layer, nn.ReLU) or isinstance(layer, nn.ReLU6) or isinstance(layer, nn.Flatten):
+            nn_widths[layer_i + 1] = nn_widths[layer_i]
+        else:
+            print("unrecognized layer", layer)
+            assert False
+
     A_lb = [ None ] * (layer_count + 1)
     v_lb = [ None ] * (layer_count + 1)
     A_ub = [ None ] * (layer_count + 1)
     v_ub = [ None ] * (layer_count + 1)
 
-    layer_dims = [ None ] * layer_count
-    last_out_dim = in_dim
-    for layer_i, layer in enumerate(classifier):
-        if isinstance(layer, nn.Linear):
-            assert last_out_dim == layer.in_features
-            new_out_dim = layer.out_features
-        elif isinstance(layer, nn.ReLU) or isinstance(layer, nn.ReLU6) or isinstance(layer, nn.Flatten):
-            new_out_dim = last_out_dim
-        else:
-            print("unrecognized layer", layer)
-            assert False
-        layer_dims[layer_i] = (last_out_dim, new_out_dim)
-        last_out_dim = new_out_dim
-
-    def bound_parameters(layer, dims):
+    def bound_parameters(layer, in_features):
         if isinstance(layer, nn.Linear) or isinstance(layer, nn.Flatten):
             return []
         elif isinstance(layer, nn.ReLU):
-            return [ nn.Parameter(torch.zeros((dims[0],))) ]
+            return [ nn.Parameter(torch.zeros((in_features,))) ]
         elif isinstance(layer, nn.ReLU6):
-            return [ nn.Parameter(torch.zeros((dims[0],))), nn.Parameter(torch.zeros((dims[0],))) ]
+            return [ nn.Parameter(torch.zeros((in_features,))), nn.Parameter(torch.zeros((in_features,))) ]
         else:
             print("unrecognized layer", layer)
             assert False
 
-    alphas = [ bound_parameters(layer, dims) for layer, dims in zip(classifier, layer_dims) ]
+    alphas = [ bound_parameters(layer, in_features) for layer, in_features in zip(classifier, nn_widths[:-1]) ]
 
     optimizer = torch.optim.Adam(sum(alphas, []), lr=1e-1)
 
     for iteration in range(100):
-        print(alphas)
         optimizer.zero_grad()
     
         # these represent the bounds
@@ -147,88 +151,108 @@ def task2(
                 uu[layer_i + 1] = uc + U.clamp_min(0.0) @ uu[0] + U.clamp_max(0.0) @ ll[0]
                 ll[layer_i + 1] = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
             elif isinstance(layer, nn.ReLU):
-                var_count = ll[layer_i].shape[0]
-                assert var_count == alphas[layer_i][0].shape[0]
+                var_count = nn_widths[layer_i]
                 next_A_lb_diag = torch.zeros((var_count,))
                 next_v_lb = torch.zeros((var_count,))
                 next_A_ub_diag = torch.zeros((var_count,))
                 next_v_ub = torch.zeros((var_count,))
-    
-                uu[layer_i + 1] = torch.relu(uu[layer_i])
-                ll[layer_i + 1] = torch.relu(ll[layer_i])
-                for i in range(var_count):
-                    l = ll[layer_i][i]
-                    u = uu[layer_i][i]
-                    if l >= 0.0:
-                        next_A_lb_diag[i] = 1.0
-                        next_v_lb[i] = 0.0
-                        next_A_ub_diag[i] = 1.0
-                        next_v_ub[i] = 0.0
-                    elif u <= 0.0:
-                        next_A_lb_diag[i] = 0.0
-                        next_v_lb[i] = 0.0
-                        next_A_ub_diag[i] = 0.0
-                        next_v_ub[i] = 0.0
-                    else:
-                        next_A_lb_diag[i] = alphas[layer_i][0][i].clamp(0.0, 1.0)
-                        next_v_lb[i] = 0.0
-                        lam = u / (u - l)
-                        next_A_ub_diag[i] = lam
-                        next_v_ub[i] = -lam * l
+
+                ls = ll[layer_i]
+                us = uu[layer_i]
+
+                uu[layer_i + 1] = torch.relu(us)
+                ll[layer_i + 1] = torch.relu(ls)
+
+                m_right = (ls >= 0.0)
+                m_left = (us <= 0.0)
+                m_wide = (ls < 0.0) & (us > 0.0)
+
+                ##### full right
+
+                next_A_lb_diag[m_right] = 1.0
+                next_A_ub_diag[m_right] = 1.0
+
+                ##### full left (everything zero (is already))
+
+                ##### wide
+
+                next_A_lb_diag[m_wide] = alphas[layer_i][0][m_wide].clamp(0.0, 1.0)
+
+                lam = us / (us - ls)
+                next_A_ub_diag[m_wide] = lam[m_wide]
+                next_v_ub[m_wide] = -ls[m_wide] * lam[m_wide]
+
                 A_lb[layer_i + 1] = torch.diag(next_A_lb_diag)
                 v_lb[layer_i + 1] = next_v_lb
                 A_ub[layer_i + 1] = torch.diag(next_A_ub_diag)
                 v_ub[layer_i + 1] = next_v_ub
             elif isinstance(layer, nn.ReLU6):
-                var_count = ll[layer_i].shape[0]
-                assert var_count == alphas[layer_i][0].shape[0]
+                var_count = nn_widths[layer_i]
+
+                ls = ll[layer_i]
+                us = uu[layer_i]
+
+                relu6 = nn.ReLU6()
+                uu[layer_i + 1] = relu6(us)
+                ll[layer_i + 1] = relu6(ls)
+
+                lb_alphas = alphas[layer_i][0]
+                ub_alphas = alphas[layer_i][1]
+
                 next_A_lb_diag = torch.zeros((var_count,))
                 next_v_lb = torch.zeros((var_count,))
                 next_A_ub_diag = torch.zeros((var_count,))
                 next_v_ub = torch.zeros((var_count,))
-    
-                uu[layer_i + 1] = torch.relu(uu[layer_i])
-                ll[layer_i + 1] = torch.relu(ll[layer_i])
-                for i in range(var_count):
-                    l = ll[layer_i][i]
-                    u = uu[layer_i][i]
-                    if l >= 6.0:
-                        next_A_lb_diag[i] = 0.0
-                        next_v_lb[i] = 6.0
-                        next_A_ub_diag[i] = 0.0
-                        next_v_ub[i] = 6.0
-                    elif u <= 0.0:
-                        next_A_lb_diag[i] = 0.0
-                        next_v_lb[i] = 0.0
-                        next_A_ub_diag[i] = 0.0
-                        next_v_ub[i] = 0.0
-                    elif 0.0 <= l and u <= 6.0:
-                        next_A_lb_diag[i] = 1.0
-                        next_v_lb[i] = 0.0
-                        next_A_ub_diag[i] = 1.0
-                        next_v_ub[i] = 0.0
-                    elif u <= 6.0:
-                        next_A_lb_diag[i] = alphas[layer_i][0][i].clamp(0.0, 1.0)
-                        next_v_lb[i] = 0.0
-                        lam = u / (u - l)
-                        next_A_ub_diag[i] = lam
-                        next_v_ub[i] = -lam * l
-                    elif l >= 0.0:
-                        lam = (6.0 - l) / (u - l)
-                        next_A_lb_diag[i] = lam
-                        next_v_lb[i] = l - lam * l
 
-                        alpha = alpha[layer_i][1][i].clamp(0.0, 1.0)
-                        next_A_ub_diag[i] = alpha
-                        next_v_ub[i] = 6.0 - alpha * 6.0
-                    else:
-                        alpha = alphas[layer_i][0][i].clamp(0.0, float(6.0 / u))
-                        next_A_lb_diag[i] = alpha
-                        next_v_lb[i] = 0.0
+                six = 6.0
+                m_full_right = (ls >= six)
+                m_full_left = (us <= 0.0)
+                m_middle = (ls >= 0.0) & (us <= six)
+                m_mid_right = (ls >= 0.0) & (ls < six) & (us > six)
+                m_mid_left = (us > 0.0) & (us <= six) & (ls < 0.0)
+                m_wide = (ls < 0.0) & (us > six)
 
-                        alpha = alphas[layer_i][1][i].clamp(0.0, float(6.0 / (6.0 - l)))
-                        next_A_ub_diag[i] = alpha
-                        next_v_ub[i] = -alpha * l
+                ##### full right
+
+                next_v_lb[m_full_right] = 6.0
+                next_v_ub[m_full_right] = 6.0
+
+                ##### full left (everything zero (is already))
+
+                ##### middle
+
+                next_A_lb_diag[m_middle] = 1.0
+                next_A_ub_diag[m_middle] = 1.0
+
+                ##### mid right
+
+                mid_right_lams = (six - ls) / (us - ls)
+                next_A_lb_diag[m_mid_right] = mid_right_lams[m_mid_right]
+                next_v_lb[m_mid_right] = ls[m_mid_right] * (1.0 - mid_right_lams[m_mid_right])
+
+                mid_right_alphas = ub_alphas.clamp(0.0, 1.0)
+                next_A_ub_diag[m_mid_right] = mid_right_alphas[m_mid_right]
+                next_v_ub[m_mid_right] = 6.0 * (1.0 - mid_right_alphas[m_mid_right])
+
+                ##### mid left
+
+                mid_left_lams = us / (us - ls)
+                next_A_ub_diag[m_mid_left] = mid_left_lams[m_mid_left]
+                next_v_ub[m_mid_left] = -ls[m_mid_left] * mid_left_lams[m_mid_left]
+
+                next_A_lb_diag[m_mid_left] = lb_alphas[m_mid_left].clamp(0.0, 1.0)
+
+                ##### wide
+
+                wide_max_lb_lams = six / us
+                next_A_lb_diag[m_wide] = lb_alphas[m_wide].clamp_min(0.0).clamp_max(wide_max_lb_lams[m_wide])
+
+                wide_max_ub_lams = six / (six - ls)
+                wide_ub_alphas = ub_alphas.clamp_min(0.0).clamp_max(wide_max_ub_lams)
+                next_A_ub_diag[m_wide] = wide_ub_alphas[m_wide]
+                next_v_ub[m_wide] = six * (1 - wide_ub_alphas[m_wide])
+
+
                 A_lb[layer_i + 1] = torch.diag(next_A_lb_diag)
                 v_lb[layer_i + 1] = next_v_lb
                 A_ub[layer_i + 1] = torch.diag(next_A_ub_diag)
@@ -237,9 +261,7 @@ def task2(
                 print("unrecognized layer", layer)
                 assert False
     
-        lower_bounds = torch.zeros((label_count,))
-
-        separated = True
+        separation_lower_bounds = torch.zeros((label_count,))
     
         for alt_label in range(label_count):
             if alt_label == center_label:
@@ -256,33 +278,25 @@ def task2(
                 lc = lc + L_pos @ v_lb[i] + L_neg @ v_ub[i]
                 L = L_pos @ A_lb[i] + L_neg @ A_ub[i]
             lower_bound = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
-            if lower_bound < 0:
-                separated = False
-            lower_bounds[alt_label] = lower_bound
+            separation_lower_bounds[alt_label] = lower_bound
 
-        loss = -lower_bounds.sum()
-        print(iteration, ':', loss)
-        """
-        print("loss.requires_grad:", loss.requires_grad)
-        print("lower_bounds.requires_grad:", lower_bounds.requires_grad)
-        print("sample A_lb.requires_grad:", A_lb[2].requires_grad)
-        print("sample v_lb.requires_grad:", v_lb[2].requires_grad)
-        print("ll.requires_grad, uu.requires_grad:", ll.requires_grad, uu.requires_grad)
-        """
+        others_mask = torch.ones(label_count, dtype=bool)
+        others_mask[center_label] = False
 
-        if separated:
+        alt_separation_bounds = separation_lower_bounds[others_mask]
+
+        print("iteration", iteration)
+        print("separations:", alt_separation_bounds)
+
+        loss = nn.Softplus()(-alt_separation_bounds).sum()
+        print("loss:", loss)
+
+        if (alt_separation_bounds > 0.0).all():
             return True
 
         loss.backward()
         
         optimizer.step()
-
-    # Placeholder: real verification logic goes here.
-
-    # In particular your task is to check whether for any latent representation z' within the box
-    # defined by latent_lb and latent_ub, the classifier predicts a consistent label (i.e. the label of the center point)
-    # (1) We can VERIFY that it will always return a consistent label -> return true
-    # (2) We cannot verify that a consistent label will be returned -> return false
     return False
 
 
