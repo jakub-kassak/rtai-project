@@ -8,13 +8,18 @@ import torch.nn as nn
 import numpy as np
 
 
+from project_code.adversarial_training import train
 from project_code.verify_encoder import compute_min_output_box, solve_task1
 
 from .networks import get_network
 from .utils.task_parsing import Task1, Task2, Task3, Task4, parse_testcase
 from .utils.formula_parsing import parse as parse_formula
 
-DEVICE = "cpu"
+import torch
+
+DEVICE = "cuda" if torch.cuda.is_available(
+) else "mps" if torch.backends.mps.is_available() else "cpu"
+DEVICE = 'cpu'
 
 
 def task1(
@@ -51,8 +56,10 @@ def task2(
     spec: Task2,
 ) -> bool:
     in_dim = spec.input.latent_dim
-    latent_lb = torch.tensor(spec.input.box_lower, dtype=torch.float32, device=DEVICE)
-    latent_ub = torch.tensor(spec.input.box_upper, dtype=torch.float32, device=DEVICE)
+    latent_lb = torch.tensor(spec.input.box_lower,
+                             dtype=torch.float32, device=DEVICE)
+    latent_ub = torch.tensor(spec.input.box_upper,
+                             dtype=torch.float32, device=DEVICE)
     center = (latent_lb + latent_ub) / 2
     classifier = get_network(
         spec.network.descriptor,
@@ -73,15 +80,16 @@ def task2(
     # (2) We cannot verify that a consistent label will be returned -> return false
     return solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_label)
 
+
 def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_label):
     layer_count = len(classifier)
-    
-    ll = [ None ] * (layer_count + 1)
-    uu = [ None ] * (layer_count + 1)
+
+    ll = [None] * (layer_count + 1)
+    uu = [None] * (layer_count + 1)
     ll[0] = latent_lb
     uu[0] = latent_ub
 
-    nn_widths = [ None ] * (layer_count + 1)
+    nn_widths = [None] * (layer_count + 1)
     nn_widths[0] = in_dim
     for layer_i, layer in enumerate(classifier):
         if isinstance(layer, nn.Linear):
@@ -94,37 +102,38 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
             print("unrecognized layer", layer)
             assert False
 
-    A_lb = [ None ] * (layer_count + 1)
-    v_lb = [ None ] * (layer_count + 1)
-    A_ub = [ None ] * (layer_count + 1)
-    v_ub = [ None ] * (layer_count + 1)
+    A_lb = [None] * (layer_count + 1)
+    v_lb = [None] * (layer_count + 1)
+    A_ub = [None] * (layer_count + 1)
+    v_ub = [None] * (layer_count + 1)
 
     def bound_parameters(layer, in_features):
         if isinstance(layer, nn.Linear) or isinstance(layer, nn.Flatten):
             return []
         elif isinstance(layer, nn.ReLU):
-            return [ nn.Parameter(torch.zeros((in_features,))) ]
+            return [nn.Parameter(torch.zeros((in_features,)))]
         elif isinstance(layer, nn.ReLU6):
-            return [ nn.Parameter(torch.zeros((in_features,))), nn.Parameter(torch.zeros((in_features,))) ]
+            return [nn.Parameter(torch.zeros((in_features,))), nn.Parameter(torch.zeros((in_features,)))]
         else:
             print("unrecognized layer", layer)
             assert False
 
-    alphas = [ bound_parameters(layer, in_features) for layer, in_features in zip(classifier, nn_widths[:-1]) ]
+    alphas = [bound_parameters(layer, in_features)
+              for layer, in_features in zip(classifier, nn_widths[:-1])]
 
     optimizer = torch.optim.Adam(sum(alphas, []), lr=1e-1)
 
     for iteration in range(100):
         optimizer.zero_grad()
-    
+
         # these represent the bounds
         # v_lb <= A_lb*x and A_ub*x <= v_ub
-        #A_lb = torch.eye(in_dim)
-        #v_lb = ll.clone()
-        #A_ub = torch.eye(in_dim)
-        #v_ub = uu.clone()
+        # A_lb = torch.eye(in_dim)
+        # v_lb = ll.clone()
+        # A_ub = torch.eye(in_dim)
+        # v_ub = uu.clone()
         # the diagonal elements of A_lb and A_ub should always be all 1
-    
+
         for layer_i, layer in enumerate(classifier):
             if isinstance(layer, nn.Flatten):
                 var_count = ll[layer_i].shape[0]
@@ -150,8 +159,10 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
                     L_neg = L.clamp_max(0.0)
                     lc = lc + L_pos @ v_lb[i] + L_neg @ v_ub[i]
                     L = L_pos @ A_lb[i] + L_neg @ A_ub[i]
-                uu[layer_i + 1] = uc + U.clamp_min(0.0) @ uu[0] + U.clamp_max(0.0) @ ll[0]
-                ll[layer_i + 1] = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
+                uu[layer_i + 1] = uc + \
+                    U.clamp_min(0.0) @ uu[0] + U.clamp_max(0.0) @ ll[0]
+                ll[layer_i + 1] = lc + \
+                    L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
             elif isinstance(layer, nn.ReLU):
                 var_count = nn_widths[layer_i]
                 next_A_lb_diag = torch.zeros((var_count,))
@@ -169,16 +180,17 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
                 m_left = (us <= 0.0)
                 m_wide = (ls < 0.0) & (us > 0.0)
 
-                ##### full right
+                # full right
 
                 next_A_lb_diag[m_right] = 1.0
                 next_A_ub_diag[m_right] = 1.0
 
-                ##### full left (everything zero (is already))
+                # full left (everything zero (is already))
 
-                ##### wide
+                # wide
 
-                next_A_lb_diag[m_wide] = alphas[layer_i][0][m_wide].clamp(0.0, 1.0)
+                next_A_lb_diag[m_wide] = alphas[layer_i][0][m_wide].clamp(
+                    0.0, 1.0)
 
                 lam = us / (us - ls)
                 next_A_ub_diag[m_wide] = lam[m_wide]
@@ -214,46 +226,51 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
                 m_mid_left = (us > 0.0) & (us <= six) & (ls < 0.0)
                 m_wide = (ls < 0.0) & (us > six)
 
-                ##### full right
+                # full right
 
                 next_v_lb[m_full_right] = 6.0
                 next_v_ub[m_full_right] = 6.0
 
-                ##### full left (everything zero (is already))
+                # full left (everything zero (is already))
 
-                ##### middle
+                # middle
 
                 next_A_lb_diag[m_middle] = 1.0
                 next_A_ub_diag[m_middle] = 1.0
 
-                ##### mid right
+                # mid right
 
                 mid_right_lams = (six - ls) / (us - ls)
                 next_A_lb_diag[m_mid_right] = mid_right_lams[m_mid_right]
-                next_v_lb[m_mid_right] = ls[m_mid_right] * (1.0 - mid_right_lams[m_mid_right])
+                next_v_lb[m_mid_right] = ls[m_mid_right] * \
+                    (1.0 - mid_right_lams[m_mid_right])
 
                 mid_right_alphas = ub_alphas.clamp(0.0, 1.0)
                 next_A_ub_diag[m_mid_right] = mid_right_alphas[m_mid_right]
-                next_v_ub[m_mid_right] = 6.0 * (1.0 - mid_right_alphas[m_mid_right])
+                next_v_ub[m_mid_right] = 6.0 * \
+                    (1.0 - mid_right_alphas[m_mid_right])
 
-                ##### mid left
+                # mid left
 
                 mid_left_lams = us / (us - ls)
                 next_A_ub_diag[m_mid_left] = mid_left_lams[m_mid_left]
-                next_v_ub[m_mid_left] = -ls[m_mid_left] * mid_left_lams[m_mid_left]
+                next_v_ub[m_mid_left] = -ls[m_mid_left] * \
+                    mid_left_lams[m_mid_left]
 
-                next_A_lb_diag[m_mid_left] = lb_alphas[m_mid_left].clamp(0.0, 1.0)
+                next_A_lb_diag[m_mid_left] = lb_alphas[m_mid_left].clamp(
+                    0.0, 1.0)
 
-                ##### wide
+                # wide
 
                 wide_max_lb_lams = six / us
-                next_A_lb_diag[m_wide] = lb_alphas[m_wide].clamp_min(0.0).clamp_max(wide_max_lb_lams[m_wide])
+                next_A_lb_diag[m_wide] = lb_alphas[m_wide].clamp_min(
+                    0.0).clamp_max(wide_max_lb_lams[m_wide])
 
                 wide_max_ub_lams = six / (six - ls)
-                wide_ub_alphas = ub_alphas.clamp_min(0.0).clamp_max(wide_max_ub_lams)
+                wide_ub_alphas = ub_alphas.clamp_min(
+                    0.0).clamp_max(wide_max_ub_lams)
                 next_A_ub_diag[m_wide] = wide_ub_alphas[m_wide]
                 next_v_ub[m_wide] = six * (1 - wide_ub_alphas[m_wide])
-
 
                 A_lb[layer_i + 1] = torch.diag(next_A_lb_diag)
                 v_lb[layer_i + 1] = next_v_lb
@@ -262,9 +279,9 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
             else:
                 print("unrecognized layer", layer)
                 assert False
-    
+
         separation_lower_bounds = torch.zeros((label_count,))
-    
+
         for alt_label in range(label_count):
             if alt_label == center_label:
                 continue
@@ -279,7 +296,8 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
                 L_neg = L.clamp_max(0.0)
                 lc = lc + L_pos @ v_lb[i] + L_neg @ v_ub[i]
                 L = L_pos @ A_lb[i] + L_neg @ A_ub[i]
-            lower_bound = lc + L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
+            lower_bound = lc + \
+                L.clamp_min(0.0) @ ll[0] + L.clamp_max(0.0) @ uu[0]
             separation_lower_bounds[alt_label] = lower_bound
 
         others_mask = torch.ones(label_count, dtype=bool)
@@ -297,7 +315,7 @@ def solve_task2(classifier, latent_lb, latent_ub, in_dim, label_count, center_la
             return True
 
         loss.backward()
-        
+
         optimizer.step()
     return False
 
@@ -325,7 +343,8 @@ def task3(
     parsed_formula = parse_formula(formula)
     continuous_features = spec.input.continuous_features
     categorical_features = spec.input.categorical_features
-    input_x = torch.tensor(spec.input.input, dtype=torch.float32, device=DEVICE)
+    input_x = torch.tensor(
+        spec.input.input, dtype=torch.float32, device=DEVICE)
 
     # Placeholder: real verification logic goes here.
 
@@ -334,7 +353,8 @@ def task3(
     # (1) We can VERIFY that it will always return a consistent label -> return true
     # (2) We cannot verify that a consistent label will be returned -> return false
 
-    latent_lb, latent_ub = compute_min_output_box(encoder, parsed_formula, continuous_features, categorical_features, input_x)
+    latent_lb, latent_ub = compute_min_output_box(
+        encoder, parsed_formula, continuous_features, categorical_features, input_x)
     assert (latent_lb <= latent_ub).all()
 
     center = (latent_lb + latent_ub) / 2
@@ -351,7 +371,7 @@ def task4(
     input_dim = spec.input.total_num_features
     continuous_features = spec.input.continuous_features
     categorical_features = spec.input.categorical_features
-    base_model = get_network(
+    base_encoder = get_network(
         spec.input.encoder_descriptor,
         in_dim=input_dim,
         num_class=50,
@@ -359,8 +379,18 @@ def task4(
         device=DEVICE,
         train=True,
     )
+    latent_dim = int(spec.input.encoder_descriptor.split("_")[-1])
+    classifier = get_network(
+        spec.classifier.descriptor,
+        in_dim=latent_dim,
+        num_class=2,
+        weight_path=spec.classifier.weight_path,
+        device=DEVICE,
+    )
 
     formula = spec.general_info.formula
+    parsed_formula = parse_formula(formula)
+
     base_accuracy_clean = spec.general_info.base_accuracy_clean
     base_accuracy_adv = spec.general_info.base_accuracy_adv
     target_accuracy_clean = spec.general_info.target_accuracy_clean
@@ -368,21 +398,27 @@ def task4(
 
     data = np.load(spec.input.dataset_path)
     X, y = data["X"], data["y"]
-    print(f"Loaded dataset from {spec.input.dataset_path} with {len(X)} samples.")
-
+    print(
+        f"Loaded dataset from {spec.input.dataset_path} with {len(X)} samples.")
 
     # Placeholder: real training logic goes here.
     # In particular your task is to train the base_model on the dataset located at dataset_path
     # such that after training the model achieves higher than target_accuracy_clean on clean samples
     # and higher than target_accuracy_adv on adversarial samples generated within the perturbation bounds specified by formula.
 
-    trained_model = base_model  # Replace with actual trained model
+    print(f"base accuracy clean: {base_accuracy_clean}")
+    print(f"base accuracy adv: {base_accuracy_adv}")
+    trained_model = train(continuous_features, categorical_features,
+                          parsed_formula, X, y, base_encoder, classifier)
+    print(f"target accuracy clean: {target_accuracy_clean}")
+    print(f"target accuracy adv: {target_accuracy_adv}")
     return trained_model
 
 
 def main():
     # THIS FUNCTION SHOULD NOT BE CHANGED - IT DEFINES THE FORMAT WE EXPECT TO RUN YOUR CODE WITH. ALL INFORMATION ABOUT THE TASK IS PASSED VIA THE SPEC FILE.
-    parser = argparse.ArgumentParser(description="RTAI25 Project - Fair Representations")
+    parser = argparse.ArgumentParser(
+        description="RTAI25 Project - Fair Representations")
     parser.add_argument(
         "--spec",
         type=str,
@@ -399,6 +435,7 @@ def main():
         spec.general_info.verified = None
 
     if spec.general_info.task_type in ["type1", "type2", "type3"]:
+        start = time.perf_counter()
         if spec.general_info.task_type == "type1":
             start = time.time()
             result = task1(spec)  # type: ignore
@@ -408,6 +445,7 @@ def main():
             result = task2(spec)  # type: ignore
         elif spec.general_info.task_type == "type3":
             result = task3(spec)  # type: ignore
+        elapsed = time.perf_counter() - start
 
         print("verified" if result else "not verified")
         if reference_verified is not None and reference_verified != result:
@@ -415,15 +453,18 @@ def main():
                 f"[warning] analysis result ({result}) differs from reference verified label ({reference_verified})",
                 file=sys.stderr,
             )
-        else: 
+        else:
             print(" correct")
+        if spec.general_info.time <= elapsed:
+            raise Exception("time exceeded")
     elif spec.general_info.task_type == "type4":
         trained_model = task4(spec)  # type: ignore
         save_path = Path("trained_model.pth")
         torch.save(trained_model.state_dict(), save_path)
         print(f"Trained model saved to {save_path}")
     else:
-        print(f"Unknown task type: {spec.general_info.type!r}", file=sys.stderr)
+        print(
+            f"Unknown task type: {spec.general_info.type!r}", file=sys.stderr)
         sys.exit(1)
 
 

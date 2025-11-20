@@ -52,6 +52,14 @@ class AbstractBox:
                 return False
         return True
 
+    def intersect(self, other: 'AbstractBox') -> 'AbstractBox':
+        assert self.lb.shape == other.lb.shape and self.ub.shape == other.ub.shape
+        lb = torch.max(self.lb, other.lb)
+        ub = torch.min(self.ub, other.ub)
+        if (lb > ub).any():
+            raise ValueError("Intersection is empty (no overlapping region between boxes).")
+        return AbstractBox(lb, ub)
+
 
 def propagate_sample(model, box: AbstractBox) -> AbstractBox:
     for _, layer in enumerate(model):

@@ -31,6 +31,12 @@ def construct_input_box(continuous_features: List[int], categorical_features: Li
                 assert s1 == s2 and e1 == e2
                 lb[s1:e1] = x[s2:e2] - val
                 ub[s1:e1] = x[s2:e2] + val
+            case Cmp(op=op, left=Var(name=n), right=Float(val)) if (n := reg_x.fullmatch(n)) and op in ['<=', '<']:
+                s, e = map(int, n.groups())
+                ub[s:e] = val - EPS * int(op == "<")
+            case Cmp(op=op, left=Var(name=n), right=Float(val)) if (n := reg_x.fullmatch(n)) and op in ['>=', '>']:
+                s, e = map(int, n.groups())
+                lb[s:e] = val + EPS * int(op == '>')
             case Cmp(op="=", left=Var(name=n1), right=Var(name=n2)) \
                     if (n1 := reg_x.fullmatch(n1)) and (n2 := reg_x_orig.fullmatch(n2)):
                 s1, e1 = map(int, n1.groups())
@@ -41,7 +47,7 @@ def construct_input_box(continuous_features: List[int], categorical_features: Li
             case _:
                 raise NotImplementedError()
     bounds = [
-        (-torch.nan, torch.nan) if i in continuous_features else (-0.1, 1.1)
+        (-torch.inf, torch.inf) if i in continuous_features else (0., 1.)
         for i in range(n_features)
     ]
     lb, ub = zip(*bounds)
