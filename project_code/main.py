@@ -474,7 +474,6 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
 
         for i in continuous_features:
             if lower_bounds[i] > upper_bounds[i]:
-                print(f"bad: lb={lower_bounds[i]} ub={upper_bounds[i]}")
                 region_impossible = True
                 break
             x[i] = random.uniform(lower_bounds[i], upper_bounds[i])
@@ -494,8 +493,6 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
                 if possible:
                     categorical_options[i].append(option)
 
-        print("cat ops", categorical_options)
-        print("cat feats", categorical_features)
         for options in categorical_options:
             if len(options) == 0:
                 region_impossible = True
@@ -505,16 +502,15 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
         if region_impossible:
             continue
 
-        print("got initial x")
         break
 
     def minus_loss(x):
-        return -nn.CrossEntropyLoss()(model(X_adv_batch), y)
+        return -nn.CrossEntropyLoss()(model(x.unsqueeze(0)), y.unsqueeze(0))
 
     x = x.clone().detach().requires_grad_(True)
 
     opt = torch.optim.Adam([x], lr=1e-2)
-    step_count = 10
+    step_count = 2
     for _ in range(step_count):
         opt.zero_grad()
 
@@ -525,10 +521,10 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
         opt.step()
 
         with torch.no_grad():
-            for i in sum(categorical_features):
+            for i in sum(categorical_features, []):
                 x[i] = old_x[i]
             for i in continuous_features:
-                x[i] = torch.clamp(x[i], min=lower_bound[i], max=upper_bound[i])
+                x[i] = torch.clamp(x[i], min=lower_bounds[i], max=upper_bounds[i])
             for options in categorical_options:
                 new_x = x.clone()
                 for o in options:
@@ -544,6 +540,7 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
                     new_x[o] = 0.0
                 new_x[best_o] = 1.0
                 x = new_x
+    return x
 
 def task4(
     spec: Task4,
@@ -577,6 +574,10 @@ def task4(
     base_accuracy_adv = spec.general_info.base_accuracy_adv
     target_accuracy_clean = spec.general_info.target_accuracy_clean
     target_accuracy_adv = spec.general_info.target_accuracy_adv
+    print("base_accuracy_clean", base_accuracy_clean)
+    print("base_accuracy_adv", base_accuracy_adv)
+    print("target_accuracy_clean", target_accuracy_clean)
+    print("target_accuracy_adv", target_accuracy_adv)
 
     data = np.load(spec.input.dataset_path)
     X, y = data["X"], data["y"]
@@ -628,28 +629,40 @@ def task4(
     for region in regions:
         print(region)
 
-    epochs = 30
+    epochs = 300
 
-    train_ds = TensorDataset(
-            torch.tensor(X_train),
-            torch.tensor(y_train)
-    )
-    train_loader = DataLoader(train_ds, batch_size=32, shuffle=True)
+    X_train = torch.tensor(X_train)
+    y_train = torch.tensor(y_train)
 
-    val_ds = TensorDataset(
-            torch.tensor(X_val),
-            torch.tensor(y_val)
-    )
-    val_loader = DataLoader(val_ds, batch_size=32, shuffle=True)
 
-    opt = torch.optim.Adam(base_model.parameters(), lr=1e-3)
+    opt = torch.optim.Adam(base_model.parameters(), lr=1e-4)
     for epoch in range(epochs):
+        if epoch % 3 == 0:
+            if epoch < 600000:
+                #X_adv_train = torch.stack([ find_adverse(X_train[i], y_train[i], continuous_features, categorical_features, regions, full_model) for i in range(X_train.shape[0]) ], dim=0)
+                X_adv_train = X_train
+                y_train_acc = y_train
+            else:
+                new_X_adv_train = torch.stack([ find_adverse(X_train[i], y_train[i], continuous_features, categorical_features, regions, full_model) for i in range(X_train.shape[0]) ], dim=0)
+                X_adv_train = torch.cat([ X_adv_train, new_X_adv_train ], dim=0)
+                y_train_acc = torch.cat([ y_train_acc, y_train ], dim=0)
+                #X_adv_train = torch.cat([ new_X_adv_train ], dim=0)
+                #y_train_acc = torch.cat([ y_train ], dim=0)
+
+        train_ds = TensorDataset(
+                torch.tensor(X_adv_train),
+                torch.tensor(y_train_acc)
+        )
+        train_loader = DataLoader(train_ds, batch_size=32, shuffle=True)
+
         loss_sum = 0.0
         data_point_count = 0
         for X_batch, y_batch in train_loader:
             X_adv_batch = torch.stack([ find_adverse(X_batch[i], y_batch[i], continuous_features, categorical_features, regions, full_model) for i in range(X_batch.shape[0]) ], dim=0)
 
-            loss = nn.CrossEntropyLoss()(full_model(X_adv_batch), y_batch.long())
+            loss = nn.CrossEntropyLoss()(full_model(X_adv_batch), y_batch.long()) + nn.CrossEntropyLoss()(full_model(X_batch), y_batch.long())
+            #loss = nn.CrossEntropyLoss()(full_model(X_adv_batch), y_batch.long())
+            #loss = nn.CrossEntropyLoss()(full_model(X_batch), y_batch.long())
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -659,16 +672,37 @@ def task4(
             data_point_count += data_points
         print(f"epoch {epoch}: average_loss = {loss_sum / data_point_count}")
 
+
+        # validation info
+
+        val_ds = TensorDataset(
+                torch.tensor(X_val),
+                torch.tensor(y_val)
+        )
+        val_loader = DataLoader(val_ds, batch_size=32, shuffle=True)
+
         loss_sum = 0.0
         data_point_count = 0
+        adv_correct_count = 0
+        clean_correct_count = 0
         for X_batch, y_batch in val_loader:
-            X_adv_batch = torch.stack([ find_adverse(X_batch[i], y_batch[i], regions, full_model) for i in range(X_batch.shape[0]) ], dim=0)
+            X_adv_batch = torch.stack([ find_adverse(X_batch[i], y_batch[i], continuous_features, categorical_features, regions, full_model) for i in range(X_batch.shape[0]) ], dim=0)
 
-            loss = nn.CrossEntropyLoss()(full_model(X_adv_batch), y_batch.long())
+            adv_y_predicted = full_model(X_adv_batch)
+            clean_y_predicted = full_model(X_batch)
+            adv_loss = nn.CrossEntropyLoss()(adv_y_predicted, y_batch.long())
 
-            loss_sum += loss * data_points
+            data_points = X_batch.shape[0]
+            loss_sum += adv_loss * data_points
+            adv_correct_count += (adv_y_predicted.argmax(dim=1) == y_batch).sum()
+            clean_correct_count += (clean_y_predicted.argmax(dim=1) == y_batch).sum()
             data_point_count += data_points
-        print(f"epoch {epoch}: average_loss validation = {loss_sum / data_point_count}")
+        adv_accuracy = adv_correct_count / data_point_count
+        clean_accuracy = clean_correct_count / data_point_count
+        print(f"epoch {epoch} -- VALIDATION: average_loss validation = {loss_sum / data_point_count}; adv. accuracy = {adv_accuracy}; clean accuracy = {clean_accuracy}")
+        if adv_accuracy > target_accuracy_adv and clean_accuracy > target_accuracy_clean:
+            print("DONE!")
+            break
 
     # Placeholder: real training logic goes here.
     # In particular your task is to train the base_model on the dataset located at dataset_path
