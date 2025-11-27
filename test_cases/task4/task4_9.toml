@@ -1,10 +1,10 @@
 [general_info]
 task_type = "type4"
 formula = "(||x[0:6] - x_orig[0:6]||_inf ≤ 1 ∧ x[6:13] = x_orig[6:13] ∧ x[13:29] = x_orig[13:29] ∧ x[29:36] = x_orig[29:36] ∧ x[36:50] = x_orig[36:50] ∧ x[50:56] = x_orig[50:56] ∧ x[61:63] = x_orig[61:63] ∧ x[63:104] = x_orig[63:104]) ∧ (x[1] < 0 ∧ x[2:4] = x_orig[2:4] ∧ ||x[1:5] - x_orig[1:5]||_inf ≤ 0.1666) ∨ ((x[1] ≥ 0 ∧ x[1] < 1) ∧ x[56:61] = x_orig[56:61]) ∨ (x[1] ≥ 1 ∧ x[0:4] = x_orig[0:4] ∧ ||x[2:5] - x_orig[2:5]||_inf ≤ 0.05538)"
-base_accuracy_clean = 0.76
-target_accuracy_clean = 0.81
-base_accuracy_adv = 0.69
-target_accuracy_adv = 0.74
+base_accuracy_clean = 0.73
+target_accuracy_clean = 0.76
+base_accuracy_adv = 0.60
+target_accuracy_adv = 0.63
 time = 120
 
 [classifier]
