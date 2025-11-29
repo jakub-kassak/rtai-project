@@ -14,7 +14,8 @@ def pgd_attack_simple(
     num_steps: int = 40,
     step_size: float = None,
     num_restarts: int = 1,
-    device: str = "cpu"
+    device: str = "cpu",
+    use_soft_argmax: bool = False
 ) -> torch.Tensor:
     """
     Simple PGD attack.
@@ -34,6 +35,7 @@ def pgd_attack_simple(
         step_size: Step size (default: 2.5 * epsilon / num_steps)
         num_restarts: Number of random restarts
         device: Device to run on
+        use_soft_argmax: If True, use softmax for categorical features instead of hard argmax
     
     Returns:
         Adversarial examples [batch_size, num_features]
@@ -120,11 +122,21 @@ def pgd_attack_simple(
     with torch.no_grad():
         for group in categorical_features:
             group_vals = best_adv[:, group]
-            max_idx = group_vals.argmax(dim=1)
-            best_adv[:, group] = 0.0
-            # Set the selected index to 1 for each sample
-            for i in range(batch_size):
-                best_adv[i, group[max_idx[i]]] = 1.0
+            if use_soft_argmax:
+                # Soft argmax: sample from softmax probabilities
+                probs = F.softmax(group_vals, dim=1)
+                sampled_idx = torch.multinomial(probs, num_samples=1).squeeze(1)
+                best_adv[:, group] = 0.0
+                # Set the sampled index to 1 for each sample
+                for i in range(batch_size):
+                    best_adv[i, group[sampled_idx[i]]] = 1.0
+            else:
+                # Hard argmax: use one-hot encoding
+                max_idx = group_vals.argmax(dim=1)
+                best_adv[:, group] = 0.0
+                # Set the selected index to 1 for each sample
+                for i in range(batch_size):
+                    best_adv[i, group[max_idx[i]]] = 1.0
     
     return best_adv
 
@@ -138,7 +150,8 @@ def pgd_attack_flexible(
     num_steps: int = 40,
     step_size: float = None,
     num_restarts: int = 1,
-    device: str = "cpu"
+    device: str = "cpu",
+    use_soft_argmax: bool = True
 ) -> torch.Tensor:
     """
     Flexible PGD attack with tensor epsilon.
@@ -156,6 +169,7 @@ def pgd_attack_flexible(
         step_size: Step size
         num_restarts: Number of random restarts
         device: Device to run on
+        use_soft_argmax: If True, use softmax for categorical features instead of hard argmax
     
     Returns:
         Adversarial examples [num_neighborhoods, batch_size, num_features]
@@ -287,28 +301,18 @@ def pgd_attack_flexible(
     with torch.no_grad():
         for group in categorical_features:
             group_vals = best_adv[:, group]
-            max_idx = group_vals.argmax(dim=1)
-            best_adv[:, group] = 0.0
-            # Set the selected index to 1
-            # We can use scatter_
-            best_adv.scatter_(1, torch.tensor(group, device=device)[max_idx].unsqueeze(1), 1.0)
-            
-            # Note: The above scatter logic is a bit tricky because 'group' indices are global feature indices,
-            # but we are operating on the whole tensor.
-            # Actually, simpler way:
-            # Create a mask or just iterate if batch is small, but better to vectorize.
-            # We want to set best_adv[i, group[max_idx[i]]] = 1.0
-            
-            # Let's use the loop from simple PGD for safety/clarity or vectorize it properly.
-            # Vectorized:
-            # offset = torch.arange(best_adv.size(0), device=device) * num_features
-            # flat_indices = offset + torch.tensor(group, device=device)[max_idx]
-            # best_adv.view(-1)[flat_indices] = 1.0
-            
-            # But let's stick to the loop if performance isn't critical, or just:
-            # One-hot encoding the max_idx within the group size
-            one_hot = F.one_hot(max_idx, num_classes=len(group)).float()
-            best_adv[:, group] = one_hot
+            if use_soft_argmax:
+                # Soft argmax: sample from softmax probabilities
+                probs = F.softmax(group_vals, dim=1)
+                sampled_idx = torch.multinomial(probs, num_samples=1).squeeze(1)
+                # Create one-hot encoding from sampled indices
+                one_hot = F.one_hot(sampled_idx, num_classes=len(group)).float()
+                best_adv[:, group] = one_hot
+            else:
+                # Hard argmax: use one-hot encoding
+                max_idx = group_vals.argmax(dim=1)
+                one_hot = F.one_hot(max_idx, num_classes=len(group)).float()
+                best_adv[:, group] = one_hot
 
     # Reshape back to [N, B, D]
     return best_adv.view(num_neighborhoods, batch_size, num_features)
