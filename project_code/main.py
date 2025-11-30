@@ -367,7 +367,7 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
             lower_bounds[idx] = max(lower_bounds[idx], lb)
 
         def collect_ub(idx, ub):
-            upper_bounds[idx] = max(upper_bounds[idx], ub)
+            upper_bounds[idx] = min(upper_bounds[idx], ub)
 
         def collect_cmp_bounds(lhs_formula, rhs_float, op):
             is_leq = (op in ['=', '<', '<='])
@@ -508,13 +508,15 @@ def find_adverse(x_orig, y, continuous_features, categorical_features, regions, 
         return -nn.CrossEntropyLoss()(model(x.unsqueeze(0)), y.unsqueeze(0))
 
     x = x.clone().detach().requires_grad_(True)
+    x = nn.Parameter(x)
 
     opt = torch.optim.Adam([x], lr=1e-2)
     step_count = 2
     for _ in range(step_count):
         opt.zero_grad()
 
-        minus_loss(x).backward()
+        mloss = minus_loss(x)
+        mloss.backward()
 
         old_x = x.clone().detach()
 
