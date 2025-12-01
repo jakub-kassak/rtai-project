@@ -5,6 +5,7 @@ This module contains common functions used across different benchmarks and test 
 for training and evaluating models with adversarial examples.
 """
 
+import copy
 import torch
 import torch.nn as nn
 import numpy as np
@@ -107,7 +108,6 @@ def create_model(spec, initialize_encoder=True, device='cpu'):
     
     model = nn.Sequential(encoder, classifier).to(device)
     return model, encoder, classifier
-
 def load_base_model(spec, device='cpu'):
     """Create model from pre-trained weights."""
     return create_model(spec, initialize_encoder=False, device=device)
@@ -158,9 +158,12 @@ def train_adversarial(encoder, classifier, X_train, y_train, continuous_features
     
     optimizer = torch.optim.Adam(encoder.parameters(), lr=lr)
     criterion = nn.CrossEntropyLoss(reduction='none')
+    criterion_kl = nn.KLDivLoss(reduction='batchmean')
     
     current_lam = lam
     
+    best_robust_acc = -float('inf')
+    best_encoder_state = copy.deepcopy(encoder.state_dict())
     for epoch in range(num_epochs):
         model.train()
         total_clean, total_adv, correct_clean, correct_adv, total = 0.0, 0.0, 0, 0, 0
@@ -194,7 +197,7 @@ def train_adversarial(encoder, classifier, X_train, y_train, continuous_features
             
             # Reshape loss back to [N, B] to find max per sample
             loss_adv_reshaped = loss_adv_flat.view(num_neighborhoods, batch_size_curr)
-            loss_adv_worst = loss_adv_reshaped.mean(dim=0)
+            loss_adv_worst, _ = loss_adv_reshaped.max(dim=0)
             loss_adv = loss_adv_worst.mean()
             
             loss = loss_clean + current_lam * loss_adv
@@ -219,6 +222,30 @@ def train_adversarial(encoder, classifier, X_train, y_train, continuous_features
         # Calculate current accuracies
         current_clean_acc = correct_clean / total
         current_adv_acc = correct_adv / total
+
+        # Model selection based on custom metric if targets are provided
+        if target_clean_acc is not None and target_adv_acc is not None:
+            # Metric from task spec:
+            # max(0, clean - target_clean)^0.9 * max(0, adv - target_adv)^1.1 + min(0, clean - target_clean) + min(0, adv - target_adv)
+            
+            clean_diff = current_clean_acc - target_clean_acc
+            adv_diff = current_adv_acc - target_adv_acc
+            
+            score = (max(0, clean_diff)**0.8) * (max(0, adv_diff)**1.1) + min(0, clean_diff) + min(0, adv_diff)
+            
+            if score > best_robust_acc: # reusing variable name for score to minimize changes, though semantically it's now "best_score"
+                best_robust_acc = score
+                best_encoder_state = copy.deepcopy(encoder.state_dict())
+                print(f"New best score: {best_robust_acc:.4f}")
+                print(f'Clean: {current_clean_acc:.2%}, Robust Adv: {current_adv_acc:.2%}')
+                
+            current_metric = score
+        else:
+            # Fallback to maximizing adversarial accuracy
+            if current_adv_acc > best_robust_acc:
+                best_robust_acc = current_adv_acc
+                best_encoder_state = copy.deepcopy(encoder.state_dict())
+            current_metric = current_adv_acc
         
         # Adaptive lambda adjustment
         if adaptive_lambda and target_clean_acc is not None and target_adv_acc is not None:
@@ -234,11 +261,12 @@ def train_adversarial(encoder, classifier, X_train, y_train, continuous_features
         if verbose and (epoch % 5 == 0 or epoch == num_epochs - 1):
             if adaptive_lambda:
                 print(f"  Epoch {epoch+1}/{num_epochs} - Clean: {current_clean_acc:.2%}, "
-                      f"Robust Adv: {current_adv_acc:.2%}, Lambda: {current_lam:.3f}")
+                      f"Robust Adv: {current_adv_acc:.2%}, Lambda: {current_lam:.3f}, Metric: {current_metric:.4f}")
             else:
                 print(f"  Epoch {epoch+1}/{num_epochs} - Clean: {current_clean_acc:.2%}, "
-                      f"Robust Adv: {current_adv_acc:.2%}")
+                      f"Robust Adv: {current_adv_acc:.2%}, Metric: {current_metric:.4f}")
     
+    encoder.load_state_dict(best_encoder_state)
     model.eval()
     return encoder
 

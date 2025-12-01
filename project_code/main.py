@@ -437,10 +437,11 @@ def task4(
     encoder = train_adversarial(
         encoder, classifier, X, y,
         spec.input.continuous_features, spec.input.categorical_features,
-        epsilons, num_epochs=best_params['best_num_epochs'], 
+        epsilons, num_epochs=20,
         lr=best_params['lr'], lam=best_params['lam'],
         attack_steps=TRAIN_K, use_soft_argmax=best_params['use_soft_argmax'],
-        device=DEVICE, verbose=True
+        device=DEVICE, verbose=True, target_adv_acc=spec.general_info.target_accuracy_adv,
+        target_clean_acc=spec.general_info.target_accuracy_clean
     )
     end = time.time()
     print(f"Training finished in {(end - start)/60:.1f} minutes")
