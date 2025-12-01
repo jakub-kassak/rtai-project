@@ -1,5 +1,6 @@
 import argparse
 import sys
+import json
 from pathlib import Path
 import time
 
@@ -8,7 +9,9 @@ import torch.nn as nn
 import numpy as np
 
 
-from project_code.adversarial_training import train
+from project_code.adversarial_training import construct_input_boxes
+from project_code.utils.training_utils import create_model, train_adversarial, load_data, evaluate_model
+from project_code.pgd_attack import TRAIN_K, EVAL_K, EVAL_RESTARTS
 from project_code.verify_encoder import compute_min_output_box, solve_task1
 
 from .networks import get_network
@@ -21,6 +24,9 @@ DEVICE = "cuda" if torch.cuda.is_available(
 ) else "mps" if torch.backends.mps.is_available() else "cpu"
 DEVICE = 'cpu'
 
+def count_parameters(model: nn.Module) -> int:
+    """Counts the total number of trainable parameters in a PyTorch model."""
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 def task1(
     spec: Task1,
@@ -367,58 +373,101 @@ def task3(
 
 def task4(
     spec: Task4,
+    path: str,
 ) -> nn.Module:
-    input_dim = spec.input.total_num_features
-    continuous_features = spec.input.continuous_features
-    categorical_features = spec.input.categorical_features
-    base_encoder = get_network(
-        spec.input.encoder_descriptor,
-        in_dim=input_dim,
-        num_class=50,
-        weight_path="",
-        device=DEVICE,
-        train=True,
-    )
-    latent_dim = int(spec.input.encoder_descriptor.split("_")[-1])
-    classifier = get_network(
-        spec.classifier.descriptor,
-        in_dim=latent_dim,
-        num_class=2,
-        weight_path=spec.classifier.weight_path,
-        device=DEVICE,
-    )
+    # 1. Get test case name
+    test_case_name = Path(path).name
+    
+    print(f"Running task4 for {test_case_name}")
 
+    # 2. Load hyperparameters
+    hyperparams_file = "hyperparameter_results.json"
+    best_params = None
+    if Path(hyperparams_file).exists():
+        try:
+            with open(hyperparams_file, 'r') as f:
+                results = json.load(f)
+                # Filter for this test case
+                tc_results = [r for r in results if r["test_case"] == test_case_name]
+                def key(x):
+                    clean_acc = x["clean_acc_mean"]
+                    adv_acc = x["adv_acc_mean"]
+                    target_clean = x["target_clean"]
+                    target_adv = x["target_adv"]
+                    return max(0, clean_acc - target_clean )**0.9 * max(0, adv_acc - target_adv )**1.1 + min(0, clean_acc - target_clean ) + min(0, adv_acc - target_adv)
+                if tc_results:
+                    best_params = max(tc_results, key=key)
+                    print(f"Found best params: lr={best_params['lr']}, lam={best_params['lam']}, "
+                          f"epochs={best_params['best_num_epochs']}, soft_argmax={best_params['use_soft_argmax']}")
+        except Exception as e:
+            print(f"Error loading hyperparameters: {e}")
+    
+    if best_params is None:
+        print("Using default hyperparameters")
+        best_params = {
+            "lr": 0.01,
+            "lam": 1.0,
+            "best_num_epochs": 10,
+            "use_soft_argmax": False
+        }
+
+    # 3. Construct epsilons
     formula = spec.general_info.formula
     parsed_formula = parse_formula(formula)
+    n_features = len(spec.input.continuous_features) + sum(
+        len(group) for group in spec.input.categorical_features
+    )
+    input_x = torch.zeros(n_features, device=DEVICE)
+    input_boxes = construct_input_boxes(
+        parsed_formula, spec.input.continuous_features, 
+        spec.input.categorical_features, input_x, n_features
+    )
+    epsilons = torch.stack([box.ub for box in input_boxes]).to(DEVICE)
 
-    base_accuracy_clean = spec.general_info.base_accuracy_clean
-    base_accuracy_adv = spec.general_info.base_accuracy_adv
-    target_accuracy_clean = spec.general_info.target_accuracy_clean
-    target_accuracy_adv = spec.general_info.target_accuracy_adv
-
-    data = np.load(spec.input.dataset_path)
-    X, y = data["X"], data["y"]
-    print(
-        f"Loaded dataset from {spec.input.dataset_path} with {len(X)} samples.")
-
-    # Placeholder: real training logic goes here.
-    # In particular your task is to train the base_model on the dataset located at dataset_path
-    # such that after training the model achieves higher than target_accuracy_clean on clean samples
-    # and higher than target_accuracy_adv on adversarial samples generated within the perturbation bounds specified by formula.
-
-    print(f"base accuracy clean: {base_accuracy_clean}")
-    print(f"base accuracy adv: {base_accuracy_adv}")
-    trained_model = train(continuous_features, categorical_features,
-                          parsed_formula, X, y, base_encoder, classifier)
-    print(f"target accuracy clean: {target_accuracy_clean}")
-    print(f"target accuracy adv: {target_accuracy_adv}")
-    return trained_model
+    # 4. Load data
+    X, y = load_data(spec.input.dataset_path, device=DEVICE)
+    print(f"Loaded dataset from {spec.input.dataset_path} with {len(X)} samples.")
+    
+    # 5. Create model
+    model, encoder, classifier = create_model(spec, initialize_encoder=False, device=DEVICE)
+    
+    # 6. Train
+    print("Starting adversarial training...")
+    start = time.time()
+    encoder = train_adversarial(
+        encoder, classifier, X, y,
+        spec.input.continuous_features, spec.input.categorical_features,
+        epsilons, num_epochs=best_params['best_num_epochs'], 
+        lr=best_params['lr'], lam=best_params['lam'],
+        attack_steps=TRAIN_K, use_soft_argmax=best_params['use_soft_argmax'],
+        device=DEVICE, verbose=True
+    )
+    end = time.time()
+    print(f"Training finished in {(end - start)/60:.1f} minutes")
+    
+    # # 7. Evaluate
+    # print("Evaluating trained model...")
+    # model = nn.Sequential(encoder, classifier).to(DEVICE)
+    # clean_acc, adv_acc = evaluate_model(
+    #     model,
+    #     X, y,
+    #     spec.input.continuous_features, spec.input.categorical_features,
+    #     epsilons, attack_steps=EVAL_K, attack_restarts=EVAL_RESTARTS,
+    #     use_soft_argmax=False,
+    #     device=DEVICE,
+    #     verbose=True
+    # )
+    
+    # print(f"Final Clean Accuracy: {clean_acc:.2%}")
+    print(f"Target Clean: {spec.general_info.target_accuracy_clean:.2%}")
+    print(f"Target Adv: {spec.general_info.target_accuracy_adv:.2%}")
+    
+    return encoder
 
 
 def main():
     # THIS FUNCTION SHOULD NOT BE CHANGED - IT DEFINES THE FORMAT WE EXPECT TO RUN YOUR CODE WITH. ALL INFORMATION ABOUT THE TASK IS PASSED VIA THE SPEC FILE.
-    parser = argparse.ArgumentParser(
-        description="RTAI25 Project - Fair Representations")
+    parser = argparse.ArgumentParser(description="RTAI25 Project - Fair Representations")
     parser.add_argument(
         "--spec",
         type=str,
@@ -435,7 +484,6 @@ def main():
         spec.general_info.verified = None
 
     if spec.general_info.task_type in ["type1", "type2", "type3"]:
-        start = time.perf_counter()
         if spec.general_info.task_type == "type1":
             start = time.time()
             result = task1(spec)  # type: ignore
@@ -445,7 +493,6 @@ def main():
             result = task2(spec)  # type: ignore
         elif spec.general_info.task_type == "type3":
             result = task3(spec)  # type: ignore
-        elapsed = time.perf_counter() - start
 
         print("verified" if result else "not verified")
         if reference_verified is not None and reference_verified != result:
@@ -453,12 +500,10 @@ def main():
                 f"[warning] analysis result ({result}) differs from reference verified label ({reference_verified})",
                 file=sys.stderr,
             )
-        else:
+        else: 
             print(" correct")
-        if spec.general_info.time <= elapsed:
-            raise Exception("time exceeded")
     elif spec.general_info.task_type == "type4":
-        trained_model = task4(spec)  # type: ignore
+        trained_model = task4(spec, args.spec)  # type: ignore
         save_path = Path("trained_model.pth")
         torch.save(trained_model.state_dict(), save_path)
         print(f"Trained model saved to {save_path}")

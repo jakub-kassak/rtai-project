@@ -2,197 +2,47 @@ import argparse
 import math
 import torch
 import torch.nn as nn
-import numpy as np
-import random
-import os
 import json
+import numpy as np
 from pathlib import Path
 from sklearn.model_selection import KFold
-from torch.utils.data import TensorDataset, DataLoader, Subset
+from torch.utils.data import Subset
 from project_code.utils.task_parsing import parse_testcase, Task4
-from project_code.networks import get_network
-from project_code.pgd_attack import pgd_attack_flexible
 from project_code.adversarial_training import construct_input_boxes
 from project_code.utils.formula_parsing import parse
 from tqdm import tqdm
 import itertools
 from multiprocessing import Pool, cpu_count
-import functools
-
-# --- SEEDING UTILITIES ---
-def seed_everything(seed=42):
-    """Set seeds for reproducibility."""
-    random.seed(seed)
-    os.environ['PYTHONHASHSEED'] = str(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-
-def seed_worker(worker_id):
-    """Seed individual workers for DataLoader."""
-    worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)
-    random.seed(worker_seed)
-
-# Global Generator for DataLoaders
-g = torch.Generator()
-g.manual_seed(42)
+from project_code.utils.training_utils import (
+    seed_everything, load_data, load_and_split_data, create_model,
+    train_adversarial, evaluate_model
+)
+from project_code.pgd_attack import EVAL_K, TRAIN_K, EVAL_RESTARTS, TRAIN_RESTARTS
 
 DEVICE = 'cpu'
 
-def load_data(dataset_path: str):
-    """Load dataset without splitting."""
-    data = np.load(dataset_path)
-    X, y = data["X"], data["y"]
-    
-    # Convert to tensors
-    X = torch.tensor(X, dtype=torch.float32, device=DEVICE)
-    y = torch.tensor(y, dtype=torch.long, device=DEVICE)
-    
-    return X, y
 
-def create_model(spec: Task4, reinitialize=False):
-    """Create encoder + classifier model."""
-    encoder = get_network(
-        spec.input.encoder_descriptor,
-        in_dim=spec.input.total_num_features,
-        num_class=50,
-        weight_path="",
-        device=DEVICE,
-        train=True
-    )
-    
-    if reinitialize:
-        # Xavier initialization
-        def init_weights(m):
-            if isinstance(m, nn.Linear):
-                nn.init.xavier_uniform_(m.weight)
-                if m.bias is not None:
-                    nn.init.zeros_(m.bias)
-    encoder.apply(init_weights)
-    
-    latent_dim = int(spec.input.encoder_descriptor.split("_")[-1])
-    classifier = get_network(
-        spec.classifier.descriptor,
-        in_dim=latent_dim,
-        num_class=2,
-        weight_path=spec.classifier.weight_path,
-        device=DEVICE
-    )
-    
-    model = nn.Sequential(encoder, classifier).to(DEVICE)
-    return model, encoder, classifier
+from torch.utils.data import TensorDataset, DataLoader
 
-def train_adversarial_simple(encoder, classifier, train_loader, val_loader, continuous_features, 
-                              categorical_features, epsilons, num_epochs=15, lr=0.01, lam=1.0,
-                              attack_steps=10, target_clean_acc=None, target_adv_acc=None):
-    """Simplified adversarial training for hyperparameter tuning."""
-    model = nn.Sequential(encoder, classifier).to(DEVICE)
-    optimizer = torch.optim.Adam(encoder.parameters(), lr=lr)
-    criterion = nn.CrossEntropyLoss(reduction='none')
-    
-    current_lam = lam
-    
-    for epoch in range(num_epochs):
-        model.train()
-        
-        for X_batch, y_batch in train_loader:
-            # Generate adversarial examples
-            model.eval()
-            X_adv_all = pgd_attack_flexible(
-                model, X_batch, y_batch, continuous_features, categorical_features,
-                epsilons, attack_steps, num_restarts=1, device=DEVICE
-            )
-            model.train()
-            
-            num_neighborhoods = X_adv_all.size(0)
-            batch_size_curr = X_batch.size(0)
-            
-            # Combined training
-            optimizer.zero_grad()
-            
-            # Clean loss
-            out_clean = model(X_batch)
-            loss_clean = criterion(out_clean, y_batch).mean()
-            
-            # Adversarial loss
-            X_adv_flat = X_adv_all.view(-1, X_batch.size(1))
-            y_adv_flat = y_batch.repeat(num_neighborhoods)
-            
-            out_adv_flat = model(X_adv_flat)
-            loss_adv_flat = criterion(out_adv_flat, y_adv_flat)
-            
-            loss_adv_reshaped = loss_adv_flat.view(num_neighborhoods, batch_size_curr)
-            loss_adv_worst = loss_adv_reshaped.mean(dim=0)
-            loss_adv = loss_adv_worst.mean()
-            
-            loss = loss_clean + current_lam * loss_adv
-            loss.backward()
-            optimizer.step()
-    
-    model.eval()
-    return encoder
-
-def evaluate_model_kfold(model, val_loader, continuous_features, categorical_features,
-                         epsilons, attack_steps=40, attack_restarts=3):
-    """Evaluate model on validation set."""
-    model.eval()
-    
-    total_clean_correct, total_adv_correct, total = 0, 0, 0
-    
-    for X_batch, y_batch in val_loader:
-        # Clean accuracy
-        with torch.no_grad():
-            out_clean = model(X_batch)
-            total_clean_correct += (out_clean.argmax(dim=1) == y_batch).sum().item()
-        
-        # Adversarial accuracy
-        X_adv_all = pgd_attack_flexible(
-            model, X_batch, y_batch, continuous_features, categorical_features,
-            epsilons, attack_steps, num_restarts=attack_restarts, device=DEVICE
-        )
-        
-        num_neighborhoods = X_adv_all.size(0)
-        batch_size_curr = X_batch.size(0)
-        
-        with torch.no_grad():
-            X_adv_flat = X_adv_all.view(-1, X_batch.size(1))
-            out_adv_flat = model(X_adv_flat)
-            
-            out_adv_reshaped = out_adv_flat.argmax(dim=1).view(num_neighborhoods, batch_size_curr)
-            y_batch_expanded = y_batch.unsqueeze(0).expand(num_neighborhoods, -1)
-            
-            correct_matrix = (out_adv_reshaped == y_batch_expanded)
-            robust_correct = correct_matrix.all(dim=0).sum().item()
-            
-            total_adv_correct += robust_correct
-        
-        total += X_batch.size(0)
-    
-    clean_acc = total_clean_correct / total
-    adv_acc = total_adv_correct / total
-    return clean_acc, adv_acc
-
-def kfold_cross_validate(spec, X, y, epsilons, lr, lam, k_folds=3, num_epochs=10):
-    """Perform K-fold cross validation for given hyperparameters."""
-    # Re-seed for each worker to ensure reproducibility
+def kfold_cross_validate(spec, X, y, epsilons, lr, lam, use_soft_argmax, max_epochs=30, 
+                         eval_interval=5, k_folds=3):
+    """Perform K-fold cross validation with epoch checkpoints."""
     seed_everything(42)
     
     kfold = KFold(n_splits=k_folds, shuffle=True, random_state=42)
     
-    clean_accs = []
-    adv_accs = []
+    # Store results for each epoch checkpoint
+    epoch_results = {epoch: {'clean': [], 'adv': []} 
+                     for epoch in range(eval_interval, max_epochs + 1, eval_interval)}
     
     dataset = TensorDataset(X, y)
     
     for fold, (train_idx, val_idx) in enumerate(kfold.split(X)):
-        # Create data loaders
         train_subset = Subset(dataset, train_idx)
         val_subset = Subset(dataset, val_idx)
         
+        from project_code.utils.training_utils import get_generator, seed_worker
+        g = get_generator()
         train_loader = DataLoader(
             train_subset, batch_size=64, shuffle=True,
             worker_init_fn=seed_worker, generator=g
@@ -203,57 +53,104 @@ def kfold_cross_validate(spec, X, y, epsilons, lr, lam, k_folds=3, num_epochs=10
         )
         
         # Create fresh model
-        model, encoder, classifier = create_model(spec)
+        model, encoder, classifier = create_model(spec, initialize_encoder=True, device=DEVICE)
         
-        # Train
-        encoder = train_adversarial_simple(
-            encoder, classifier, train_loader, val_loader,
-            spec.input.continuous_features, spec.input.categorical_features,
-            epsilons, num_epochs=num_epochs, lr=lr, lam=lam
-        )
-        
-        model = nn.Sequential(encoder, classifier).to(DEVICE)
-        
-        # Evaluate
-        clean_acc, adv_acc = evaluate_model_kfold(
-            model, val_loader, 
-            spec.input.continuous_features, spec.input.categorical_features,
-            epsilons, attack_steps=20, attack_restarts=1
-        )
-        
-        clean_accs.append(clean_acc)
-        adv_accs.append(adv_acc)
+        # Train with checkpoints at intervals
+        for current_epoch in range(eval_interval, max_epochs + 1, eval_interval):
+            # Train for eval_interval epochs
+            epochs_to_train = eval_interval if current_epoch > eval_interval else current_epoch
+            
+            encoder = train_adversarial(
+                encoder, classifier,
+                train_subset.dataset.tensors[0][train_idx],
+                train_subset.dataset.tensors[1][train_idx],
+                spec.input.continuous_features, spec.input.categorical_features,
+                epsilons, num_epochs=epochs_to_train, lr=lr, lam=lam,
+                attack_steps=TRAIN_K, use_soft_argmax=use_soft_argmax,
+                device=DEVICE, verbose=False
+            )
+            
+            model = nn.Sequential(encoder, classifier).to(DEVICE)
+            
+            # Evaluate at this checkpoint (always with hard argmax)
+            clean_acc, adv_acc = evaluate_model(
+                model,
+                val_subset.dataset.tensors[0][val_idx],
+                val_subset.dataset.tensors[1][val_idx],
+                spec.input.continuous_features, spec.input.categorical_features,
+                epsilons, attack_steps=EVAL_K, attack_restarts=TRAIN_RESTARTS,
+                use_soft_argmax=False,  # Always evaluate with hard argmax
+                device=DEVICE
+            )
+            
+            epoch_results[current_epoch]['clean'].append(clean_acc)
+            epoch_results[current_epoch]['adv'].append(adv_acc)
     
-    return np.mean(clean_accs), np.mean(adv_accs), np.std(clean_accs), np.std(adv_accs)
+    # Aggregate results across folds for each epoch
+    aggregated_results = {}
+    for epoch in epoch_results:
+        clean_accs = epoch_results[epoch]['clean']
+        adv_accs = epoch_results[epoch]['adv']
+        aggregated_results[epoch] = {
+            'clean_mean': np.mean(clean_accs),
+            'clean_std': np.std(clean_accs),
+            'adv_mean': np.mean(adv_accs),
+            'adv_std': np.std(adv_accs)
+        }
+    
+    return aggregated_results
 
 def evaluate_single_hyperparam(params):
     """Worker function to evaluate a single hyperparameter combination."""
-    spec, X, y, epsilons, lr, lam, k_folds, num_epochs, target_clean, target_adv, test_case_name = params
+    spec, X, y, epsilons, lr, lam, use_soft_argmax, max_epochs, eval_interval, k_folds, target_clean, target_adv, test_case_name = params
     
-    clean_mean, adv_mean, clean_std, adv_std = kfold_cross_validate(
-        spec, X, y, epsilons, lr, lam, 
-        k_folds=k_folds, num_epochs=num_epochs
+    epoch_results = kfold_cross_validate(
+        spec, X, y, epsilons, lr, lam, use_soft_argmax,
+        max_epochs=max_epochs, eval_interval=eval_interval, k_folds=k_folds
     )
     
-    # Score based on achieving targets
-    clean_score = clean_mean - max(0, target_clean - clean_mean) * 2
-    adv_score = adv_mean - max(0, target_adv - adv_mean) * 2
-    total_score = math.sqrt(clean_score**2 + 2 * adv_score**2)
+    # Find best epoch based on score
+    best_epoch = None
+    best_score = -float('inf')
+    best_result = None
     
-    result_entry = {
-        "test_case": test_case_name,
-        "lr": lr,
-        "lam": lam,
-        "clean_acc_mean": clean_mean,
-        "clean_acc_std": clean_std,
-        "adv_acc_mean": adv_mean,
-        "adv_acc_std": adv_std,
-        "score": total_score,
-        "target_clean": target_clean,
-        "target_adv": target_adv
-    }
+    for epoch, metrics in epoch_results.items():
+        clean_mean = metrics['clean_mean']
+        adv_mean = metrics['adv_mean']
+        clean_std = metrics['clean_std']
+        adv_std = metrics['adv_std']
+        
+        # Score based on achieving targets
+        clean_score = clean_mean - max(0, target_clean - clean_mean)
+        adv_score = adv_mean - max(0, target_adv - adv_mean) * 2
+        if clean_score < 0 or adv_score < 0:
+            total_score = min(clean_score, 0) + min(adv_score, 0)
+        else:
+            total_score = math.sqrt(clean_score * adv_score)
+        
+        if total_score > best_score:
+            best_score = total_score
+            best_epoch = epoch
+            best_result = {
+                "test_case": test_case_name,
+                "lr": lr,
+                "lam": lam,
+                "use_soft_argmax": use_soft_argmax,
+                "best_num_epochs": epoch,
+                "clean_acc_mean": clean_mean,
+                "clean_acc_std": clean_std,
+                "adv_acc_mean": adv_mean,
+                "adv_acc_std": adv_std,
+                "score": total_score,
+                "target_clean": target_clean,
+                "target_adv": target_adv,
+                "epoch_results": epoch_results  # Store all epoch results
+            }
     
-    return result_entry, lr, lam, clean_mean, clean_std, adv_mean, adv_std, total_score
+    return (best_result, lr, lam, use_soft_argmax, best_epoch,
+            best_result['clean_acc_mean'], best_result['clean_acc_std'],
+            best_result['adv_acc_mean'], best_result['adv_acc_std'], best_score)
+
 
 def main():
     seed_everything(42)
@@ -263,8 +160,10 @@ def main():
                        help="Directory containing task4 test cases")
     parser.add_argument("--k_folds", type=int, default=3,
                        help="Number of folds for cross validation")
-    parser.add_argument("--num_epochs", type=int, default=10,
-                       help="Training epochs per fold")
+    parser.add_argument("--max_epochs", type=int, default=30,
+                       help="Maximum training epochs")
+    parser.add_argument("--eval_interval", type=int, default=5,
+                       help="Evaluate every N epochs")
     parser.add_argument("--num_workers", type=int, default=min(cpu_count() - 1, 4),
                        help="Number of parallel workers (default: min(cpu_count-1, 4))")
     parser.add_argument("--output", type=str, default="hyperparameter_results.json",
@@ -282,10 +181,31 @@ def main():
     # Define hyperparameter grid
     lr_values = [0.001, 0.005, 0.01, 0.02]
     lam_values = [0.5, 1.0, 2.0, 4.0]
+    soft_argmax_values = [False, True]  # Try both hard and soft argmax
     
     results = []
-    
+    processed_test_cases = set()
+
+    # Load existing results if file exists for resuming and skipping
+    if Path(args.output).exists():
+        with open(args.output, 'r') as f:
+            try:
+                existing_results = json.load(f)
+                results.extend(existing_results)
+                processed_test_cases = {r["test_case"] for r in existing_results}
+                print(f"Loaded {len(existing_results)} existing results from {args.output}. Already processed test cases: {processed_test_cases}")
+            except json.JSONDecodeError:
+                print(f"Warning: Could not decode existing results from {args.output}. Starting fresh.")
+                results = []
+                processed_test_cases = set()
+
     for test_case in test_cases:
+        if test_case.name in processed_test_cases:
+            print(f"\n{'='*60}")
+            print(f"Skipping {test_case.name} - already processed.")
+            print('='*60)
+            continue
+
         print(f"\n{'='*60}")
         print(f"Processing {test_case.name}")
         print('='*60)
@@ -321,11 +241,11 @@ def main():
         best_params = None
         
         # Prepare parameters for parallel processing
-        hyperparam_combinations = list(itertools.product(lr_values, lam_values))
+        hyperparam_combinations = list(itertools.product(lr_values, lam_values, soft_argmax_values))
         param_list = [
-            (spec, X, y, epsilons, lr, lam, args.k_folds, args.num_epochs, 
-             target_clean, target_adv, test_case.name)
-            for lr, lam in hyperparam_combinations
+            (spec, X, y, epsilons, lr, lam, use_soft, args.max_epochs, args.eval_interval,
+             args.k_folds, target_clean, target_adv, test_case.name)
+            for lr, lam, use_soft in hyperparam_combinations
         ]
         
         # Parallel grid search
@@ -338,8 +258,8 @@ def main():
             ))
         
         # Process results
-        for result_entry, lr, lam, clean_mean, clean_std, adv_mean, adv_std, total_score in pool_results:
-            print(f"\nlr={lr}, lam={lam}")
+        for result_entry, lr, lam, use_soft, best_epoch, clean_mean, clean_std, adv_mean, adv_std, total_score in pool_results:
+            print(f"\nlr={lr}, lam={lam}, soft_argmax={use_soft}, best_epochs={best_epoch}")
             print(f"  Clean: {clean_mean:.2%} (±{clean_std:.2%})")
             print(f"  Adv:   {adv_mean:.2%} (±{adv_std:.2%})")
             print(f"  Score: {total_score:.4f}")
@@ -348,14 +268,71 @@ def main():
             
             if total_score > best_score:
                 best_score = total_score
-                best_params = {"lr": lr, "lam": lam}
+                best_params = result_entry # Store the full result_entry
         
-        print(f"\nBest params for {test_case.name}: {best_params}")
+        print(f"\nBest params for {test_case.name}:")
+        print(f"  lr={best_params['lr']}, lam={best_params['lam']}, "  
+              f"soft_argmax={best_params['use_soft_argmax']}, epochs={best_params['best_num_epochs']}")
         print(f"Best score: {best_score:.4f}")
-    
-    # Save results
-    with open(args.output, 'w') as f:
+        with open(args.output, 'w') as f:
         json.dump(results, f, indent=2)
+        
+        # --- Final Verification with Specific Step Sizes ---
+        if best_params is not None:
+            print(f"\n--- Final Verification for {test_case.name} ---")
+            print("Training new model with best params and step_size=0.25...")
+            
+            # Load and split data for final verification
+            X_train, X_val, y_train, y_val = load_and_split_data(spec.input.dataset_path, device=DEVICE)
+            
+            # Create model
+            model_final, encoder_final, classifier_final = create_model(spec, device=DEVICE)
+            
+            # Train with step_size=0.25
+            encoder_final = train_adversarial(
+                encoder_final, classifier_final, X_train, y_train,
+                spec.input.continuous_features, spec.input.categorical_features,
+                epsilons, num_epochs=best_params['best_num_epochs'], 
+                lr=best_params['lr'], lam=best_params['lam'],
+                attack_steps=TRAIN_K, step_size=0.25, 
+                use_soft_argmax=best_params['use_soft_argmax'],
+                device=DEVICE, verbose=True
+            )
+            model_final = nn.Sequential(encoder_final, classifier_final).to(DEVICE)
+            
+            # Evaluate with step_size=0.25
+            print("\nEvaluating with step_size=0.25...")
+            clean_acc_025, adv_acc_025 = evaluate_model(
+                model_final, X_val, y_val,
+                spec.input.continuous_features, spec.input.categorical_features,
+                epsilons, attack_steps=EVAL_K, step_size=0.25, 
+                attack_restarts=EVAL_RESTARTS, use_soft_argmax=False,
+                device=DEVICE
+            )
+            print(f"  Clean: {clean_acc_025:.2%}")
+            print(f"  Adv (0.25): {adv_acc_025:.2%}")
+            
+            # Evaluate with step_size=3.0
+            print("\nEvaluating with step_size=3.0...")
+            _, adv_acc_300 = evaluate_model(
+                model_final, X_val, y_val,
+                spec.input.continuous_features, spec.input.categorical_features,
+                epsilons, attack_steps=EVAL_K, step_size=3.0, 
+                attack_restarts=EVAL_RESTARTS, use_soft_argmax=False,
+                device=DEVICE
+            )
+            print(f"  Adv (3.0): {adv_acc_300:.2%}")
+            
+            # Add to results
+            best_params['final_verification'] = {
+                "step_size_0.25_clean": clean_acc_025,
+                "step_size_0.25_adv": adv_acc_025,
+                "step_size_3.0_adv": adv_acc_300
+            }
+            
+            # Update results file
+            with open(args.output, 'w') as f:
+                json.dump(results, f, indent=2)
     
     print(f"\n{'='*60}")
     print(f"Results saved to {args.output}")

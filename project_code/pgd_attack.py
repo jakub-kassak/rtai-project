@@ -3,6 +3,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 from typing import List
 
+EVAL_K = 60
+TRAIN_K = 10
+EVAL_RESTARTS = 5
+TRAIN_RESTARTS = 1
 
 def pgd_attack_simple(
     model: nn.Module,
