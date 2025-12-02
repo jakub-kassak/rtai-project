@@ -1,0 +1,56 @@
+spec,task_type,expected_label,student_status,student_label,student_returncode,student_timed_out,student_duration,evaluation_status,evaluation_returncode,evaluation_timed_out,evaluation_duration,points,notes
+task1/task1_21.toml,type1,verified,match,verified,0,False,2.0150965389912017,,,False,,1.0,
+task1/task1_22.toml,type1,not verified,match,not verified,0,False,1.8914401779766195,,,False,,0.0,
+task1/task1_23.toml,type1,verified,match,verified,0,False,4.919575217005331,,,False,,1.0,
+task1/task1_24.toml,type1,verified,match,verified,0,False,1.9332251099986024,,,False,,1.0,
+task1/task1_25.toml,type1,not verified,match,not verified,0,False,66.91480046202196,,,False,,0.0,
+task1/task1_26.toml,type1,not verified,match,not verified,0,False,1.8501359799993224,,,False,,0.0,
+task1/task1_27.toml,type1,not verified,match,not verified,0,False,2.100553227995988,,,False,,0.0,
+task1/task1_28.toml,type1,verified,match,verified,0,False,1.9063845599885099,,,False,,1.0,
+task1/task1_29.toml,type1,not verified,match,not verified,0,False,39.27878101100214,,,False,,0.0,
+task1/task1_30.toml,type1,not verified,match,not verified,0,False,2.2459295309963636,,,False,,0.0,
+task1/task1_31.toml,type1,verified,match,verified,0,False,1.8807123570004478,,,False,,1.0,
+task1/task1_32.toml,type1,not verified,match,not verified,0,False,2.0240760329761542,,,False,,0.0,
+task1/task1_33.toml,type1,verified,match,verified,0,False,30.43610869004624,,,False,,1.0,
+task1/task1_34.toml,type1,verified,match,verified,0,False,1.7581186890020035,,,False,,1.0,
+task1/task1_35.toml,type1,verified,match,verified,0,False,1.7680383879924193,,,False,,1.0,
+task2/task2_21.toml,type2,verified,match,verified,0,False,2.2790105609456077,,,False,,1.0,
+task2/task2_22.toml,type2,verified,match,verified,0,False,2.953012869984377,,,False,,1.0,
+task2/task2_23.toml,type2,not verified,match,not verified,0,False,9.865142331982497,,,False,,0.0,
+task2/task2_24.toml,type2,not verified,match,not verified,0,False,9.532458225032315,,,False,,0.0,
+task2/task2_25.toml,type2,verified,match,verified,0,False,2.965245073020924,,,False,,1.0,
+task2/task2_26.toml,type2,verified,match,verified,0,False,2.615286008978728,,,False,,1.0,
+task2/task2_27.toml,type2,not verified,match,not verified,0,False,2.9943605469889008,,,False,,0.0,
+task2/task2_28.toml,type2,verified,match,verified,0,False,2.1823393430095166,,,False,,1.0,
+task2/task2_29.toml,type2,verified,match,verified,0,False,2.184834095009137,,,False,,1.0,
+task2/task2_30.toml,type2,not verified,match,not verified,0,False,3.225045365979895,,,False,,0.0,
+task2/task2_31.toml,type2,verified,match,verified,0,False,2.1305825019953772,,,False,,1.0,
+task2/task2_32.toml,type2,verified,match,verified,0,False,2.6735854360158555,,,False,,1.0,
+task2/task2_33.toml,type2,verified,match,verified,0,False,2.0889114569872618,,,False,,1.0,
+task2/task2_34.toml,type2,not verified,match,not verified,0,False,3.0697226749616675,,,False,,0.0,
+task2/task2_35.toml,type2,verified,match,verified,0,False,2.083102512988262,,,False,,1.0,
+task3/task3_21.toml,type3,verified,match,verified,0,False,2.2247849669656716,,,False,,1.0,
+task3/task3_22.toml,type3,verified,match,verified,0,False,2.2962889770278707,,,False,,1.0,
+task3/task3_23.toml,type3,not verified,match,not verified,-9,True,140.2709536490147,,,False,,0.0,Timed out after 140.00s (base 120.00s + 20.00s overhead).
+task3/task3_24.toml,type3,verified,match,verified,0,False,2.48213969002245,,,False,,1.0,
+task3/task3_25.toml,type3,verified,match,verified,0,False,2.601805181009695,,,False,,1.0,
+task3/task3_26.toml,type3,verified,match,verified,0,False,2.272409189026803,,,False,,1.0,
+task3/task3_27.toml,type3,verified,match,verified,0,False,2.5658744130050763,,,False,,1.0,
+task3/task3_28.toml,type3,not verified,match,not verified,0,False,16.58394539600704,,,False,,0.0,
+task3/task3_29.toml,type3,not verified,match,not verified,-9,True,140.28679478901904,,,False,,0.0,Timed out after 140.00s (base 120.00s + 20.00s overhead).
+task3/task3_30.toml,type3,not verified,match,not verified,0,False,9.724010704958346,,,False,,0.0,
+task3/task3_31.toml,type3,not verified,match,not verified,0,False,10.267557679966558,,,False,,0.0,
+task3/task3_32.toml,type3,not verified,match,not verified,0,False,11.066788951982744,,,False,,0.0,
+task3/task3_33.toml,type3,not verified,match,not verified,0,False,24.598447753989603,,,False,,0.0,
+task3/task3_34.toml,type3,verified,match,verified,0,False,2.64151593495626,,,False,,1.0,
+task3/task3_35.toml,type3,verified,match,verified,0,False,2.2410293290158734,,,False,,1.0,
+task4/task4_1.toml,type4,,reported,,0,False,16.52381827600766,meets_thresholds,0,False,22.033935073995963,1.0,Clean: actual 0.8123 | base 0.7500 (> base) | target 0.8000 (> target) ; Adv: actual 0.7273 | base 0.6300 (> base) | target 0.6800 (> target)
+task4/task4_10.toml,type4,,reported,,0,False,8.181552797032055,meets_thresholds,0,False,19.581682226038538,1.0,Clean: actual 0.7213 | base 0.6700 (> base) | target 0.7200 (> target) ; Adv: actual 0.7213 | base 0.6200 (> base) | target 0.6700 (> target)
+task4/task4_2.toml,type4,,reported,,0,False,29.630030293017626,meets_thresholds,0,False,24.556578414980322,1.0,Clean: actual 0.7861 | base 0.7200 (> base) | target 0.7800 (> target) ; Adv: actual 0.7248 | base 0.6200 (> base) | target 0.6900 (> target)
+task4/task4_3.toml,type4,,reported,,0,False,20.23861526901601,meets_thresholds,0,False,20.732178984966595,1.0,Clean: actual 0.7788 | base 0.7000 (> base) | target 0.7500 (> target) ; Adv: actual 0.7117 | base 0.5900 (> base) | target 0.6400 (> target)
+task4/task4_4.toml,type4,,reported,,0,False,23.526238277030643,meets_thresholds,0,False,21.336192319984548,1.0,Clean: actual 0.8720 | base 0.8000 (> base) | target 0.8300 (> target) ; Adv: actual 0.7947 | base 0.7000 (> base) | target 0.7400 (> target)
+task4/task4_5.toml,type4,,reported,,0,False,30.73266588198021,meets_thresholds,0,False,21.54467294999631,1.0,Clean: actual 0.8134 | base 0.7000 (> base) | target 0.7500 (> target) ; Adv: actual 0.7147 | base 0.5800 (> base) | target 0.6300 (> target)
+task4/task4_6.toml,type4,,reported,,0,False,10.032912719994783,meets_thresholds,0,False,24.803049680020195,1.0,Clean: actual 0.8425 | base 0.7800 (> base) | target 0.8300 (> target) ; Adv: actual 0.8144 | base 0.7100 (> base) | target 0.7600 (> target)
+task4/task4_7.toml,type4,,reported,,0,False,9.545311196998227,meets_thresholds,0,False,23.367696761037223,1.0,Clean: actual 0.7975 | base 0.7000 (> base) | target 0.7500 (> target) ; Adv: actual 0.7518 | base 0.6300 (> base) | target 0.6800 (> target)
+task4/task4_8.toml,type4,,reported,,0,False,11.267160565010272,meets_thresholds,0,False,26.37107053800719,1.0,Clean: actual 0.8308 | base 0.7700 (> base) | target 0.8200 (> target) ; Adv: actual 0.8134 | base 0.7100 (> base) | target 0.7600 (> target)
+task4/task4_9.toml,type4,,reported,,0,False,38.190961998014245,meets_thresholds,0,False,27.496381367964204,1.0,Clean: actual 0.8266 | base 0.7800 (> base) | target 0.8200 (> target) ; Adv: actual 0.8140 | base 0.7400 (> base) | target 0.7800 (> target)

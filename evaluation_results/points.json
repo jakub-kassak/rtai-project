@@ -1,0 +1,17 @@
+{
+  "repo_id": 20,
+  "total_points": 36.0,
+  "max_total_points": 36.0,
+  "points_by_task": {
+    "type1": 8.0,
+    "type2": 10.0,
+    "type3": 8.0,
+    "type4": 10.0
+  },
+  "max_points_by_task": {
+    "type1": 8.0,
+    "type2": 10.0,
+    "type3": 8.0,
+    "type4": 10.0
+  }
+}
