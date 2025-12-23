@@ -231,7 +231,7 @@ def train_adversarial(encoder, classifier, X_train, y_train, continuous_features
             clean_diff = current_clean_acc - target_clean_acc
             adv_diff = current_adv_acc - target_adv_acc
             
-            score = (max(0, clean_diff)**0.8) * (max(0, adv_diff)**1.1) + min(0, clean_diff) + min(0, adv_diff)
+            score = (max(0, clean_diff)**0.95) * (max(0, adv_diff)**1.1) + min(0, clean_diff) + min(0, adv_diff)
             
             if score > best_robust_acc: # reusing variable name for score to minimize changes, though semantically it's now "best_score"
                 best_robust_acc = score

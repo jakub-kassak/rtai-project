@@ -394,7 +394,7 @@ def task4(
                     adv_acc = x["adv_acc_mean"]
                     target_clean = x["target_clean"]
                     target_adv = x["target_adv"]
-                    return max(0, clean_acc - target_clean )**0.9 * max(0, adv_acc - target_adv )**1.1 + min(0, clean_acc - target_clean ) + min(0, adv_acc - target_adv)
+                    return max(0, clean_acc - target_clean )**0.95 * max(0, adv_acc - target_adv )**1.1 + min(0, clean_acc - target_clean ) + min(0, adv_acc - target_adv)
                 if tc_results:
                     best_params = max(tc_results, key=key)
                     print(f"Found best params: lr={best_params['lr']}, lam={best_params['lam']}, "
