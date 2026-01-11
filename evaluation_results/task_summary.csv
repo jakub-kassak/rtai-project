@@ -1,0 +1,5 @@
+repo_id,task_type,cases,points,expected_verified,expected_not_verified,correct_verified,correct_not_verified,unsound,mismatches,reported,timeouts,eval_meets_thresholds,eval_below_thresholds,eval_timeout,eval_error,eval_no_metrics
+20,type1,60,40.0,40,20,40,20,0,0,0,1,0,0,0,0,0
+20,type2,60,40.0,40,20,40,20,0,0,0,0,0,0,0,0,0
+20,type3,60,32.0,34,26,32,26,0,2,0,7,0,0,0,0,0
+20,type4,20,17.5,0,0,0,0,0,0,20,0,15,5,0,0,0
